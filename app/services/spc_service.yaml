@@ -1,0 +1,18 @@
+# Service specification template. {{ warehouse_name }} is filled in by CORE.START_APP via
+# CREATE SERVICE ... FROM SPECIFICATION_TEMPLATE_FILE ... USING (warehouse_name => ...).
+spec:
+  containers:
+    - name: spc
+      image: /spc_pkg/napp/img_repo/spc_app:v1
+      env:
+        # JSON read by backend/app/appconfig.py and backend/app/db/repo.py.
+        # TODO: add "GOOD_QUALITY_CODES": [...] once the product owner supplies the codes.
+        #       Until then measurement routes fail with a configuration error (nothing is assumed).
+        APP_CONFIG: '{"warehouse": "{{ warehouse_name }}", "MAX_ROWS": 200000}'
+      readinessProbe:
+        port: 8000
+        path: /health
+  endpoints:
+    - name: ui
+      port: 8000
+      public: true

@@ -1,0 +1,39 @@
+# Native App manifest (manifest_version 2: privileges listed here are granted automatically).
+manifest_version: 2
+
+version:
+  name: v1
+
+artifacts:
+  setup_script: setup_script.sql
+  readme: README.md
+  container_services:
+    uses_gpu: false
+    images:
+      - /spc_pkg/napp/img_repo/spc_app
+
+privileges:
+  - CREATE COMPUTE POOL:
+      description: "Lets the app create its own compute pool in your account"
+  - BIND SERVICE ENDPOINT:
+      description: "Lets the app expose its web endpoint outside Snowflake"
+
+references:
+  - READINGS:
+      label: "Readings table (optional)"
+      description: "Table with MACHINE_ID, TAG, TS (UTC), VALUE, QUALITY; used together with CSV uploads"
+      privileges:
+        - SELECT
+      object_type: TABLE
+      multi_valued: false
+      register_callback: core.register_reference
+      required_at_setup: false
+  - INSPECTIONS:
+      label: "Inspections table (optional)"
+      description: "Table with MACHINE_ID, TAG, TS (UTC), SAMPLE_SIZE, DEFECTIVES, DEFECTS, OPPORTUNITIES"
+      privileges:
+        - SELECT
+      object_type: TABLE
+      multi_valued: false
+      register_callback: core.register_reference
+      required_at_setup: false
