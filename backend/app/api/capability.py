@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query
 
 from app import appconfig
 from app.errors import InvalidInput
@@ -33,13 +33,42 @@ async def get_capability(
     confidence: float = Query(default=0.95, gt=0, lt=1), interval: Literal["two_sided", "lower"] = Query(default="two_sided"),
     cpm_sigma: Literal["overall", "within"] = Query(default="overall"), transform: Literal["none", "boxcox", "johnson"] = Query(default="none"),
     overall_unbiased: bool = Query(default=False, description="overall sigma = s / c4(N) instead of s"),
-    strict: bool = Query(default=False, description="409 PROCESS_NOT_STABLE / NON_NORMAL / MSA_NOT_ACCEPTABLE instead of flagged numbers (report exports)"),
+    strict: Literal["true", "false"] = Query(default="false", description="true: 409 PROCESS_NOT_STABLE / NON_NORMAL / MSA_NOT_ACCEPTABLE instead of flagged numbers (report exports); only true or false are accepted"),
+    min_n: int | None = Query(default=None, ge=2, description="override the 30-reading minimum: quality_manager only (or APP_CONFIG.ALLOW_MIN_N_OVERRIDE in a test environment), with override_reason; audited"),
+    override_reason: str | None = Query(default=None, max_length=500),
+    x_user: str | None = Header(default=None), x_role: str | None = Header(default=None),
+    within_from: datetime | None = Query(default=None, description="must equal from: the within and the overall sigma use the same window (400 WINDOW_MISMATCH)"),
+    within_to: datetime | None = Query(default=None), overall_from: datetime | None = Query(default=None), overall_to: datetime | None = Query(default=None),
     non_normal: Literal["auto"] | None = Query(default=None, description="auto: add fitted / Box-Cox alternatives when normality is rejected"),
 ):
     """Cp / Cpk (within sigma), Pp / Ppk (overall s), Cpm, Cpmk, Cr, K, Z, sigma level, PPM and yield in one response."""
     t_from, t_to = _window(from_, to)
+    for a, b, name in ((within_from, within_to, "within"), (overall_from, overall_to, "overall")):
+        if (a is not None or b is not None) and (a is None or b is None or _window(a, b) != (t_from, t_to)):
+            from app.errors import InvalidInput as _II
+            class WindowMismatch(_II):
+                code = "WINDOW_MISMATCH"
+            raise WindowMismatch(f"the {name} sigma window differs from the capability window: both sigmas must use the same window")
+    if min_n is not None:
+        from app import auth_session
+        if auth_session.auth_enabled() and auth_session.current_user.get() is not None:     # the account behind the request, never a header
+            x_user, x_role = auth_session.current_user.get().email, "quality_manager"
+        from app import appconfig
+        from app.audit import Actor, audit
+        from app.api.auth import OVERRIDE_ROLE
+        from app.errors import Forbidden, InvalidInput as _II, Unauthenticated
+        test_env = appconfig.get_flag("ALLOW_MIN_N_OVERRIDE", False)
+        if not test_env:
+            if not x_user or not x_role:
+                raise Unauthenticated("The X-User and X-Role headers are required to override the minimum number of readings")
+            if x_role.strip() != OVERRIDE_ROLE:
+                raise Forbidden(f"Only the role {OVERRIDE_ROLE!r} may override the minimum number of readings")
+        if not override_reason or len(override_reason.strip()) < 10:
+            raise _II("override_reason (at least 10 characters) is required to override the minimum number of readings", reason_code="REASON_REQUIRED")
+        await audit(Actor((x_user or "test-environment").strip(), (x_role or "test-environment").strip()), "CAPABILITY_MIN_OVERRIDE", "PARAMETER", param_id,
+                    {"min_n": min_n, "reason": override_reason.strip(), "window_from": str(t_from), "window_to": str(t_to)}, None)
     out = await svc.capability(param_id, t_from, t_to, machine_id, product_id, subgroup_size, subgroup_seconds, confidence, interval, cpm_sigma,
-                               transform, overall_unbiased, strict, non_normal)
+                               transform, overall_unbiased, strict == "true", non_normal, min_n)
     return Envelope(data=CapabilityOut(**out.data), meta=build_meta(out.query_id, out.counts))
 
 

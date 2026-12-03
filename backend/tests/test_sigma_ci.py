@@ -127,7 +127,7 @@ def test_route_sample_a_default_confidence(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"n", "df", "s", "chi2_upper", "chi2_lower", "lower", "upper", "upper_over_lower",
-                      "normality_warning", "reason_code"}
+                      "normality_warning", "reason_code", "note"}
     assert (d["n"], d["df"], d["normality_warning"], d["reason_code"]) == (10, 9, False, None)
     assert_close(d["lower"], 1.0876, TOL)
     assert_close(d["upper"], 2.8865, TOL)

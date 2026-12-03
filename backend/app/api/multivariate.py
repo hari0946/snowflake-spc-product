@@ -52,4 +52,10 @@ async def post_mahalanobis(req: MahalanobisIn):
 
 @router.post("/multivariate-capability", response_model=Envelope[McpOut])
 async def post_capability(req: McpIn):
-    return _env(McpOut, await svc.capability(req))
+    """limits (optional): specification limits typed by the person, used instead of the stored ones for this request only. Nothing is saved."""
+    from contextlib import ExitStack
+    from app.db import repo
+    with ExitStack() as typed:
+        for x in req.limits or []:
+            typed.enter_context(repo.typed_limits(x.param_id, {"LSL": x.lsl, "USL": x.usl}))
+        return _env(McpOut, await svc.capability(req))

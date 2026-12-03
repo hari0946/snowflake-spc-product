@@ -3,7 +3,7 @@ import pandas as pd
 
 from app import executor
 from app.db import repo
-from app.errors import InvalidInput, ParameterNotFound, PreconditionFailed
+from app.errors import InvalidInput, ParameterNotFound, PreconditionFailed, ZeroVariance
 from app.services.charts import Outcome, _chart_or_404, _chart_type, _cusum_design, _ewma_design, _ts
 from app.services.measurements import load_measurements
 from app.spc import run_length as rl
@@ -20,23 +20,34 @@ async def _run(fn, *a, **k):
         raise InvalidInput(str(e)) from None
 
 
-async def _observed_interval(chart) -> tuple[float | None, bool | None]:
-    """Median gap between plotted points (subgroups or readings) of the chart's baseline, and whether the spacing varies (CV > 0.5)."""
+async def _observed_interval(chart) -> tuple[float | None, bool | None, dict]:
+    """Median gap between plotted points (subgroups or readings) of the chart's baseline, whether the spacing varies (CV > 0.5), and the baseline
+    checks behind the 'independent normal data' assumption (lag-1 autocorrelation, Shapiro-Wilk)."""
+    extra = {"cv": None, "autocorrelated": None, "non_normal": None}
     b_from, b_to = _ts(chart.get("BASELINE_FROM")), _ts(chart.get("BASELINE_TO"))
     if b_from is None or b_to is None:
-        return None, None
+        return None, None, extra
     m = await load_measurements(chart, b_from.to_pydatetime(), b_to.to_pydatetime())
     f = m.frame
+    v = f["VALUE"].to_numpy(dtype="float64") if "VALUE" in f else np.array([])
+    if len(v) >= 12 and np.ptp(v) > 0:
+        d = v - v.mean()
+        extra["autocorrelated"] = bool(abs(float(np.sum(d[:-1] * d[1:]) / np.sum(d * d))) > 0.5)
+    if 8 <= len(v) <= 5000 and np.ptp(v) > 0:
+        from scipy import stats as _st
+        extra["non_normal"] = bool(_st.shapiro(v).pvalue < 0.01)
     if len(f) < 3:
-        return None, None
+        return None, None, extra
     key = f["SUBGROUP_KEY"] if "SUBGROUP_KEY" in f and f["SUBGROUP_KEY"].notna().any() else None
     t = pd.to_datetime(f["MEASURED_AT"])
     times = t.groupby(key).max().sort_values() if key is not None else t.sort_values()
     gaps = np.diff(times.to_numpy().astype("datetime64[s]").astype("int64")).astype(float)
     gaps = gaps[gaps > 0]
     if len(gaps) < 2:
-        return None, None
-    return float(np.median(gaps)), bool(gaps.std() / gaps.mean() > 0.5)
+        return None, None, extra
+    extra["cv"] = float(gaps.std() / gaps.mean())
+    extra["p90"] = float(np.percentile(gaps, 90))
+    return float(np.median(gaps)), bool(extra["cv"] > 0.5), extra
 
 
 async def chart_arl(chart_id, shift, interval_seconds, rate_per_hour, rules) -> Outcome:
@@ -68,12 +79,13 @@ async def chart_arl(chart_id, shift, interval_seconds, rate_per_hour, rules) -> 
         r = {"design": {"family": "shewhart", "n": n, "L": 3.0, "rules": ["beyond_limit"]}, "arl": a1["arl"], "sdrl": a1["sdrl"],
              "median_run_length": a1["median_run_length"], "false_alarm_prob_per_point": a0["false_alarm_prob_per_point"],
              "detect_prob_per_point": a1["detect_prob_per_point"], "detect_within": a1["detect_within"], "method": "closed_form"}
-    obs, varies = (None, None)
+    obs, varies, extra = (None, None, {"cv": None, "autocorrelated": None, "non_normal": None})
     src = None
     if interval_seconds is not None:
         obs, src = interval_seconds, "configured"
+        _, _, extra = await _observed_interval(chart)
     else:
-        obs, varies = await _observed_interval(chart)
+        obs, varies, extra = await _observed_interval(chart)
         src = "observed" if obs is not None else None
     ats = {"ats_seconds": None, "ats_human": None, "units_at_risk": None}
     ppd = month = None
@@ -87,7 +99,12 @@ async def chart_arl(chart_id, shift, interval_seconds, rate_per_hour, rules) -> 
     caveats.append("INDEPENDENT_NORMAL_DATA_ASSUMED")
     if varies:
         caveats.append("INTERVAL_VARIES")
-    return Outcome({**r, "shift": shift, "arl0": arl0, "points_per_day": ppd, "expected_false_alarms_per_month": month, **ats, "interval_seconds": obs,
+    if extra["autocorrelated"] or extra["non_normal"]:
+        caveats.append("NOT_APPLICABLE_AUTOCORRELATED_OR_NON_NORMAL_DATA")
+    if len(lim.frame) == 0 and rules:
+        caveats.append("ESTIMATED_LIMITS_REALISED_ARL0_LOWER")
+    note = "the sampling interval varies: the median interval is used, the spread (CV) is returned" if varies else None
+    return Outcome({**r, "interval_cv": extra["cv"], "interval_note": note, "shift": shift, "arl0": arl0, "points_per_day": ppd, "expected_false_alarms_per_month": month, **ats, "interval_seconds": obs,
                     "interval_source": src, "interval_varies": varies, "caveats": caveats}, lim.query_id)
 
 
@@ -104,9 +121,11 @@ async def delta_of(req) -> float:
         raise InvalidInput("give exactly one of shift_sigma or shift_units")
     if req.shift_sigma is not None:
         return float(req.shift_sigma)
-    sigma = req.sigma if req.sigma else (await _chart_sigma(req.chart_id) if req.chart_id is not None else None)
-    if not sigma:
+    sigma = req.sigma if req.sigma is not None else (await _chart_sigma(req.chart_id) if req.chart_id is not None else None)
+    if sigma is None:
         raise InvalidInput("shift_units needs sigma or a chart with a frozen sigma")
+    if sigma == 0:
+        raise ZeroVariance("sigma is 0: a shift in parameter units cannot be converted to sigmas")
     return float(req.shift_units) / sigma
 
 
@@ -142,6 +161,8 @@ async def xbar_power(req) -> Outcome:
 def ats(req) -> Outcome:
     try:
         return Outcome(rl.average_time_to_signal(req.arl, req.interval, req.rate, req.fraction_nonconforming), "calc")
+    except InvalidInput:
+        raise
     except ValueError as e:
         raise InvalidInput(str(e)) from None
 
@@ -155,9 +176,21 @@ async def subgroup_size(req) -> Outcome:
     rows = {r["n"]: r for r in out["table"]} | {r["n"]: r for r in sheet["table"]}
     out["table"] = [rows[k] for k in sorted(rows)]
     out["recommendation"] = sheet["recommendation"]
+    out["warnings"] = []
+    if req.chart_id is not None:                         # a subgroup that cannot be collected inside the chart's time span is no longer rational
+        chart = (await _chart_or_404(req.chart_id)).row
+        span = chart.get("SUBGROUP_SECONDS")
+        if span is not None and span == span:
+            gap, _, _ = await _observed_interval(chart)
+            if gap and out["n_required"] * gap > float(span):
+                out["warnings"].append("SUBGROUP_LARGER_THAN_TIME_WINDOW_NOT_RATIONAL")
     return Outcome(out, "calc")
 
 
-async def rule_arl(rules, shift) -> Outcome:
+async def rule_arl(rules, shift, method="markov", n_runs=200000) -> Outcome:
     c = await _run(rl.combined_false_alarm_rate_of_several_rules, rules, shift)
+    c["caveats"] = ["ESTIMATED_LIMITS_REALISED_ARL0_LOWER", "INDEPENDENT_NORMAL_DATA_ASSUMED"]
+    if method == "simulation":
+        s = await _run(rl.simulate_arl, rules, shift, n_runs, rl.SIM_SEED)
+        c.update(arl=s["arl"], se=s["se"], method="simulation", n_runs=s["n_runs"], seed=s["seed"], arl0=s["arl"] if shift == 0 else None, sdrl=c["sdrl"])
     return Outcome({**c, "supported_rules": sorted(rl.RULES)}, "calc")

@@ -8,7 +8,9 @@ import math
 import numpy as np
 from scipy import stats
 
-from app.errors import InsufficientData, PreconditionFailed
+import time
+
+from app.errors import BadArgument, InsufficientData, PreconditionFailed
 
 ALPHA = 0.05
 ALTERNATIVES = ("two-sided", "greater", "less")
@@ -17,7 +19,7 @@ ALTERNATIVES = ("two-sided", "greater", "less")
 def _x(values, min_n: int = 1) -> np.ndarray:
     x = np.asarray(values, dtype="float64")
     if x.ndim != 1 or not np.all(np.isfinite(x)):
-        raise ValueError("values must be a finite 1-D sequence")
+        raise BadArgument("values must be a finite 1-D sequence")
     if len(x) < min_n:
         raise InsufficientData(len(x), min_n)
     return x
@@ -25,7 +27,7 @@ def _x(values, min_n: int = 1) -> np.ndarray:
 
 def _alt(alternative: str) -> str:
     if alternative not in ALTERNATIVES:
-        raise ValueError(f"alternative must be one of {ALTERNATIVES}")
+        raise BadArgument(f"alternative must be one of {ALTERNATIVES} (got {alternative!r})")
     return alternative
 
 
@@ -45,7 +47,7 @@ def _t_ci(est: float, se: float, df: float, alpha: float, alternative: str):
 
 def _alpha(a: float) -> float:
     if not 0 < a < 1:
-        raise ValueError("alpha must be in (0, 1)")
+        raise BadArgument("alpha must be in (0, 1)")
     return a
 
 
@@ -54,6 +56,8 @@ def _alpha(a: float) -> float:
 def one_sample_t_test(values, mu0: float, alternative: str = "two-sided", alpha: float = ALPHA) -> dict:
     """t = (xbar - mu0) / (s / sqrt(n)), df n - 1, CI of the mean, effect size d = (xbar - mu0) / s. n = 1 -> InsufficientData. s = 0: no p; note says
     'no difference' when xbar = mu0, else 'all readings identical and different from target'."""
+    if isinstance(mu0, bool) or not isinstance(mu0, (int, float)) or not math.isfinite(mu0):
+        raise BadArgument("mu0 must be a finite number")
     x = _x(values, 2)
     _alt(alternative), _alpha(alpha)
     n, mean, s = len(x), float(x.mean()), float(x.std(ddof=1))
@@ -79,6 +83,19 @@ def _levene_p(a, b) -> float | None:
 
 
 def two_sample_t_test(a, b, equal_var: bool = False, alternative: str = "two-sided", alpha: float = ALPHA) -> dict:
+    """The pooled test is only run on request (equal_var True); when the pooled result is flagged unreliable (unequal variances with unequal sizes) Welch's
+    result is attached (`welch`, `welch_promoted` True) and is the one to read. The default is Welch."""
+    res = _two_sample_core(a, b, equal_var, alternative, alpha)
+    promoted = bool(equal_var and "POOLED_UNRELIABLE_UNEQUAL_VARIANCES_OR_SIZES" in res["warnings"])
+    res["welch_promoted"] = promoted
+    res["welch"] = None
+    if promoted:
+        w = _two_sample_core(a, b, False, alternative, alpha)
+        res["welch"] = {k: w[k] for k in ("t", "df", "p_value", "ci_lower", "ci_upper", "reject")}
+    return res
+
+
+def _two_sample_core(a, b, equal_var: bool = False, alternative: str = "two-sided", alpha: float = ALPHA) -> dict:
     """Pooled (equal_var) or Welch two-sample t-test; diff = mean_a - mean_b. Welch df is not rounded. Either group n < 2 -> InsufficientData.
     Both spreads 0: no p (raw difference reported)."""
     x, y = _x(a, 2), _x(b, 2)
@@ -124,16 +141,19 @@ def welch_t_test(a, b, alternative="two-sided", alpha=ALPHA) -> dict:
 def paired_t_test(before, after, alternative: str = "two-sided", alpha: float = ALPHA) -> dict:
     """d_i = a_i - b_i (condition A minus condition B), t = dbar / (s_d / sqrt(n)), df n - 1. Fewer than 2 pairs -> InsufficientData; s_d = 0:
     the common shift is reported without a p-value."""
-    a, b = _x(before), _x(after)
-    if len(a) != len(b):
+    a = np.asarray([np.nan if v is None else v for v in before], dtype="float64")
+    b = np.asarray([np.nan if v is None else v for v in after], dtype="float64")
+    if a.ndim != 1 or len(a) != len(b):
         raise ValueError("paired samples need the same length")
     _alt(alternative), _alpha(alpha)
-    d = a - b
+    keep = np.isfinite(a) & np.isfinite(b)                      # a pair with a missing member is dropped and counted
+    n_dropped = int(len(a) - keep.sum())
+    d = a[keep] - b[keep]
     n = len(d)
     if n < 2:
         raise InsufficientData(n, 2)
     dbar, sd = float(d.mean()), float(d.std(ddof=1))
-    base = {"n_pairs": n, "mean_diff": dbar, "s_diff": sd, "df": n - 1, "direction": "a_minus_b"}
+    base = {"n_pairs": n, "n_pairs_dropped": n_dropped, "mean_diff": dbar, "s_diff": sd, "df": n - 1, "direction": "a_minus_b"}
     if sd == 0:
         return {**base, "t": None, "p_value": None, "ci_lower": dbar, "ci_upper": dbar, "reject": None, "note": f"every pair changed by the same amount ({dbar:g})"}
     se = sd / math.sqrt(n)
@@ -171,17 +191,20 @@ def _groups(groups: dict, min_n: int):
     return kept, dropped
 
 
-def levene_s_test(groups: dict, alpha: float = ALPHA) -> dict:
+def levene_s_test(groups: dict, alpha: float = ALPHA, center: str = "median") -> dict:
     """Brown-Forsythe: one-way ANOVA F on Z_ij = |x_ij - median_i|, df (k - 1, N - k). Groups with fewer than 3 readings are excluded and listed;
     fewer than 2 groups left -> InsufficientData; all Z equal -> W undefined."""
+    if center not in ("median", "mean"):
+        raise ValueError("center must be 'median' (Brown-Forsythe, the default) or 'mean' (Levene's original form, on request)")
     kept, dropped = _groups(groups, 3)
     if len(kept) < 2:
         raise InsufficientData(len(kept), 2, "Levene's test needs at least two groups of three or more readings")
-    zs = [np.abs(v - np.median(v)) for v in kept.values()]
+    mid = np.median if center == "median" else np.mean
+    zs = [np.abs(v - mid(v)) for v in kept.values()]
     k, N = len(kept), sum(len(v) for v in kept.values())
     info = [{"key": str(key), "n": len(v), "median": float(np.median(v)), "s": float(v.std(ddof=1)), "mean_abs_dev": float(z.mean())}
             for (key, v), z in zip(kept.items(), zs)]
-    out = {"k": k, "n_total": N, "groups": info, "excluded": [str(d) for d in dropped], "df1": k - 1, "df2": N - k,
+    out = {"k": k, "n_total": N, "center": center, "groups": info, "excluded": [str(d) for d in dropped], "df1": k - 1, "df2": N - k,
            "note": "groups with fewer than 7 readings make the test conservative" if min(len(v) for v in kept.values()) < 7 else None}
     allz = np.concatenate(zs)
     if np.ptp(allz) == 0:
@@ -287,20 +310,34 @@ def _letters(names: list[str], means: list[float], sig: set[frozenset]) -> dict[
     return out
 
 
+TUKEY_MAX_GROUPS = 50
+
+
 def tukey_comparison(groups: dict, alpha: float = ALPHA) -> dict:
     """Tukey-Kramer: q_ij = |diff| / sqrt((MSE/2)(1/n_i + 1/n_j)); significant when q > q(1 - a; k, nu), adjusted p = studentized_range.sf(q).
     Simultaneous CI diff +- q_crit sqrt((MSE/2)(1/n_i + 1/n_j)). Fewer than 3 groups -> ValueError; MSE = 0 -> undefined. `letters` = compact
     letter display."""
     if len(groups) < 3:
-        raise ValueError("Tukey comparison needs at least 3 groups (use a t-test for 2)")
+        raise BadArgument("Tukey comparison needs at least 3 groups (use a t-test for 2)")
+    if len(groups) > TUKEY_MAX_GROUPS:
+        raise BadArgument(f"Tukey comparison is capped at {TUKEY_MAX_GROUPS} groups ({len(groups)} given): {len(groups) * (len(groups) - 1) // 2} comparisons")
     xs = {str(k): _x(v, 1) for k, v in groups.items()}
     k, N = len(xs), sum(len(v) for v in xs.values())
     if N <= k:
         raise InsufficientData(N, k + 1)
     nu = N - k
     mse = float(sum(np.sum((v - v.mean()) ** 2) for v in xs.values()) / nu)
+    multi = [v for v in xs.values() if len(v) >= 2 and np.ptp(v) > 0]
+    gh = False
+    if len(multi) >= 2:
+        try:
+            gh = bool(stats.levene(*multi, center="median").pvalue < alpha)
+        except Exception:
+            gh = False
+    extra = {"games_howell_suggested": gh, "max_groups": TUKEY_MAX_GROUPS,
+             "note": "the group variances differ: Games-Howell is the suitable comparison" if gh else None}
     if mse == 0:
-        return {"k": k, "df_error": nu, "mse": 0.0, "q_critical": None, "pairs": [], "groupings": [], "n_comparisons": k * (k - 1) // 2, "valid": False}
+        return {"k": k, "df_error": nu, "mse": 0.0, "q_critical": None, "pairs": [], "groupings": [], "n_comparisons": k * (k - 1) // 2, "valid": False, **extra}
     qc = float(stats.studentized_range.ppf(1 - alpha, k, nu))
     names = list(xs)
     pairs, sig = [], set()
@@ -315,14 +352,22 @@ def tukey_comparison(groups: dict, alpha: float = ALPHA) -> dict:
                       "ci_upper": d + qc * se, "significant": bool(s)})
     letters = _letters(names, [float(xs[n].mean()) for n in names], sig)
     return {"k": k, "df_error": nu, "mse": mse, "q_critical": qc, "pairs": pairs, "groupings": [{"key": n, "letters": letters[n]} for n in names],
-            "n_comparisons": len(pairs), "valid": True}
+            "n_comparisons": len(pairs), "valid": True, **extra}
 
 
 # ------------------------------------------------------------------ 73 / 74 rank tests
 
-def kruskal_wallis(groups: dict, alpha: float = ALPHA, n_perm: int = 10000, seed: int = 12345) -> dict:
+KW_MAX_SECONDS = 30.0
+
+
+def kruskal_wallis(groups: dict, alpha: float = ALPHA, n_perm: int = 10000, seed: int = 12345, method: str = "auto", dunn: str | None = None,
+                   max_seconds: float = KW_MAX_SECONDS) -> dict:
     """H = 12/(N(N+1)) sum R_i^2/n_i - 3(N+1), tie-corrected H_c, chi-square p when every group has >= 5 readings, otherwise a permutation p
-    (10 000 permutations, fixed seed). All readings tied -> undefined."""
+    (10 000 permutations, fixed seed). method 'permutation' / 'chi2' forces one of them. dunn = 'bonferroni' or 'holm' adds Dunn's pairwise
+    follow-up with adjusted p-values (returned only on request). All readings tied -> undefined. The permutation loop stops after `max_seconds`
+    (time_capped True, permutations_run says how many were used); the service runs it in the process pool."""
+    if method not in ("auto", "permutation", "chi2") or dunn not in (None, "bonferroni", "holm"):
+        raise BadArgument("method is auto, permutation or chi2; dunn is bonferroni or holm")
     xs = {str(k): _x(v, 1) for k, v in groups.items()}
     if len(xs) < 2:
         raise InsufficientData(len(xs), 2)
@@ -340,22 +385,48 @@ def kruskal_wallis(groups: dict, alpha: float = ALPHA, n_perm: int = 10000, seed
         return {**out, "h": None, "h_tie_corrected": None, "p_value": None, "p_method": None, "reject": None}
     h = 12.0 / (N * (N + 1)) * sum(float(np.sum(r)) ** 2 / len(r) for r in rs) - 3 * (N + 1)
     hc = h / corr
-    if min(sizes) >= 5:
+    if method == "chi2" or (method == "auto" and min(sizes) >= 5):
         p, method = float(stats.chi2.sf(hc, k - 1)), "chi2"
     else:
         rng = np.random.default_rng(seed)
-        ge = 0
+        ge, done, t0, capped = 0, 0, time.monotonic(), False
         for _ in range(n_perm):
+            if time.monotonic() - t0 > max_seconds:
+                capped = True
+                break
+            done += 1
             pr = rng.permutation(ranks)
             hp = 12.0 / (N * (N + 1)) * sum(float(np.sum(pr[idx[i]:idx[i + 1]])) ** 2 / sizes[i] for i in range(k)) - 3 * (N + 1)
             ge += hp / corr >= hc - 1e-12
-        p, method = (ge + 1) / (n_perm + 1), "permutation"
-    return {**out, "h": float(h), "h_tie_corrected": float(hc), "p_value": p, "p_method": method, "reject": bool(p < alpha), "seed": seed if method == "permutation" else None}
+        p, method = (ge + 1) / (done + 1), "permutation"
+    res = {**out, "h": float(h), "h_tie_corrected": float(hc), "p_value": p, "p_method": method, "reject": bool(p < alpha), "seed": seed if method == "permutation" else None,
+           "permutations_run": done if method == "permutation" else None, "time_capped": bool(method == "permutation" and capped)}
+    if dunn:
+        keys = list(xs)
+        tie = float(np.sum(tc ** 3 - tc)) / (12.0 * (N - 1))
+        pairs = []
+        for i in range(k):
+            for j in range(i + 1, k):
+                se = math.sqrt((N * (N + 1) / 12.0 - tie) * (1.0 / sizes[i] + 1.0 / sizes[j]))
+                z = float((rs[i].mean() - rs[j].mean()) / se)
+                pairs.append({"a": keys[i], "b": keys[j], "z": z, "p": float(2 * stats.norm.sf(abs(z)))})
+        m = len(pairs)
+        if dunn == "bonferroni":
+            for q in pairs:
+                q["p_adjusted"] = min(1.0, q["p"] * m)
+        else:
+            order = sorted(range(m), key=lambda t: pairs[t]["p"])
+            run = 0.0
+            for rank, t in enumerate(order):
+                run = max(run, (m - rank) * pairs[t]["p"])
+                pairs[t]["p_adjusted"] = min(1.0, run)
+        res["dunn"] = {"adjustment": dunn, "pairs": pairs}
+    return res
 
 
 def mann_whitney(a, b, alternative: str = "two-sided", alpha: float = ALPHA, method: str = "auto", n_perm: int = 10000, seed: int = 12345) -> dict:
     """U1 = R1 - n1(n1+1)/2, U2 = n1 n2 - U1; probability of superiority U1/(n1 n2). method 'auto': exact (scipy) for N <= 50 without ties,
-    seeded permutation for N <= 50 with ties, otherwise normal with continuity correction and tie-corrected variance ('normal_cc'). A group
+    otherwise normal with continuity correction and tie-corrected variance ('normal_cc'); 'permutation' (seeded) on request. A group
     with fewer than 4 readings -> InsufficientData; all readings tied -> undefined."""
     x, y = _x(a, 1), _x(b, 1)
     _alt(alternative), _alpha(alpha)
@@ -372,9 +443,9 @@ def mann_whitney(a, b, alternative: str = "two-sided", alpha: float = ALPHA, met
     out = {"n1": n1, "n2": n2, "rank_sum_1": r1, "u1": float(u1), "u2": float(u2), "prob_superiority": float(u1 / (n1 * n2)),
            "median_1": float(np.median(x)), "median_2": float(np.median(y))}
     if np.ptp(allv) == 0:
-        return {**out, "z": None, "p_value": None, "p_method": None, "reject": None}
+        return {**out, "z": None, "p_value": None, "p_method": None, "reject": None, "interpretation": "all readings are tied: the test is undefined"}
     if method == "auto":
-        method = ("permutation" if ties else "exact") if N <= 50 else "normal_cc"
+        method = "exact" if (N <= 50 and not ties) else "normal_cc"
     if method == "exact":
         p = float(stats.mannwhitneyu(x, y, alternative=alternative, method="exact").pvalue)
     elif method == "permutation":
@@ -387,7 +458,13 @@ def mann_whitney(a, b, alternative: str = "two-sided", alpha: float = ALPHA, met
     _, tc = np.unique(allv, return_counts=True)
     var = n1 * n2 / 12 * ((N + 1) - float(np.sum(tc ** 3 - tc)) / (N * (N - 1)))
     z = (abs(u1 - n1 * n2 / 2) - 0.5) / math.sqrt(var) if var > 0 else None
-    return {**out, "z": z, "p_value": p, "p_method": method, "reject": bool(p < alpha)}
+    shape = "similar" if min(x.std(ddof=1), y.std(ddof=1)) > 0 and max(x.std(ddof=1), y.std(ddof=1)) / min(x.std(ddof=1), y.std(ddof=1)) < 1.5 else "different"
+    reject = bool(p < alpha)
+    interp = ("one group tends to give larger readings than the other (stochastic ordering, probability of superiority "
+              f"{u1 / (n1 * n2):.3f})" if reject else "no stochastic ordering shown between the groups")
+    if shape == "different":
+        interp += "; the spreads differ, so this is a statement about stochastic ordering, not about the medians"
+    return {**out, "z": z, "p_value": p, "p_method": method, "reject": reject, "interpretation": interp, "spreads": shape}
 
 
 # ------------------------------------------------------------------ 75 proportions, 76 chi-square independence
@@ -397,8 +474,13 @@ def tests_for_proportions(mode: str, d1: int, n1: int, d2: int | None = None, n2
     """One proportion: z = (p - p0) / sqrt(p0 (1 - p0) / n), exact binomial when n p0 < 10 or n (1 - p0) < 10. Two proportions: pooled z, Fisher's exact
     test when any expected cell is below 5; the difference CI uses the unpooled standard error. d > n, p0 outside (0, 1) -> ValueError."""
     _alt(alternative), _alpha(alpha)
+    for v in (d1, n1, d2, n2):
+        if v is not None and (isinstance(v, bool) or v != int(v)):
+            raise BadArgument("counts must be whole numbers")
+    if n1 == 0:
+        raise InsufficientData(0, 1)
     if d1 < 0 or n1 < 1 or d1 > n1:
-        raise ValueError("require 0 <= d <= n and n >= 1")
+        raise BadArgument("require 0 <= d <= n and n >= 1")
     z975 = stats.norm.ppf(1 - alpha / 2)
     if mode == "one":
         if p0 is None or not 0 < p0 < 1:
@@ -417,8 +499,10 @@ def tests_for_proportions(mode: str, d1: int, n1: int, d2: int | None = None, n2
                 "reject": bool(p < alpha), "note": None}
     if mode != "two":
         raise ValueError("mode must be one or two")
+    if n2 == 0:
+        raise InsufficientData(0, 1)
     if d2 is None or n2 is None or d2 < 0 or n2 < 1 or d2 > n2:
-        raise ValueError("require 0 <= d2 <= n2 and n2 >= 1")
+        raise BadArgument("require 0 <= d2 <= n2 and n2 >= 1")
     p1, p2 = d1 / n1, d2 / n2
     pp = (d1 + d2) / (n1 + n2)
     base = {"mode": mode, "d1": d1, "n1": n1, "p1": p1, "d2": d2, "n2": n2, "p2": p2, "p_pooled": pp, "diff": p1 - p2}
@@ -436,13 +520,18 @@ def tests_for_proportions(mode: str, d1: int, n1: int, d2: int | None = None, n2
     return {**base, "z": float(z), "p_value": p, "method": "z", **ci, "reject": bool(p < alpha), "note": None}
 
 
+CHI_MAX_DIM = 20
+
+
 def chi_square_test_of_independence(table, yates: bool = False, alpha: float = ALPHA) -> dict:
     """E_ij = R_i C_j / N, chi2 = sum (O - E)^2 / E (no Yates correction unless asked), df (r-1)(c-1), Cramer's V = sqrt(chi2 / (N min(r-1, c-1))),
     standardised residuals. Rows / columns with a zero total are dropped and reported. valid False (Fisher suggested for 2x2) unless every
     E >= 1 and 80 % of E >= 5; a 2x2 table with E < 5 is tested with Fisher's exact test."""
     o = np.asarray(table, dtype="float64")
-    if o.ndim != 2 or np.any(o < 0) or np.any(o != np.floor(o)):
-        raise ValueError("table must be a 2-D array of non-negative integer counts")
+    if o.ndim != 2 or not np.all(np.isfinite(o)) or np.any(o < 0) or np.any(o != np.floor(o)):
+        raise BadArgument("table must be a 2-D array of non-negative integer counts (units, not percentages)")
+    if o.shape[0] > CHI_MAX_DIM or o.shape[1] > CHI_MAX_DIM:
+        raise BadArgument(f"the table is capped at {CHI_MAX_DIM} x {CHI_MAX_DIM} ({o.shape[0]} x {o.shape[1]} given)")
     rows = [i for i in range(o.shape[0]) if o[i].sum() > 0]
     cols = [j for j in range(o.shape[1]) if o[:, j].sum() > 0]
     dropped = {"rows": [i for i in range(o.shape[0]) if i not in rows], "cols": [j for j in range(o.shape[1]) if j not in cols]}
@@ -464,32 +553,38 @@ def chi_square_test_of_independence(table, yates: bool = False, alpha: float = A
              for i in range(r) for j in range(c)]
     return {"r": r, "c": c, "n": float(N), "chi2": chi2, "df": df, "p_value": p, "cramers_v": float(math.sqrt(chi2 / (N * min(r - 1, c - 1)))), "method": method,
             "cells": cells, "valid": valid, "min_expected": float(e.min()), "reject": bool(p < alpha), "dropped": dropped,
-            "note": None if valid else "expected counts too small: merge categories" + ("; Fisher's exact test used" if method == "fisher" else "")}
+            "note": None if valid else "expected counts too small: merge categories or use Fisher's exact test" + ("; Fisher's exact test used" if method == "fisher" else ""),
+            "independence_note": "each unit must be counted in one cell only: the same unit in several cells breaks the independence the test assumes"}
 
 
 # ------------------------------------------------------------------ 77 / 78 correlation
 
 def pearson_correlation(x, y, alpha: float = ALPHA) -> dict:
-    """r, t = r sqrt((n-2)/(1-r^2)) with n - 2 df, two-sided p and the Fisher-z interval. n < 3 -> InsufficientData; a constant variable -> ValueError
-    (undefined). |r| = 1 gives a degenerate interval and p = 0."""
+    """r, t = r sqrt((n-2)/(1-r^2)) with n - 2 df, two-sided p and the Fisher-z interval. n < 3 -> InsufficientData; a constant variable -> valid False
+    (r undefined, reason ZERO_VARIANCE). |r| = 1 gives a degenerate interval and p = 0. Beside r: Spearman's rho and `high_leverage` (a point whose
+    hat value exceeds 4 / n), because one outlying pair can create or hide a correlation."""
     a, b = _x(x), _x(y)
     if len(a) != len(b):
-        raise ValueError("x and y need the same length")
+        raise BadArgument("x and y need the same length")
     n = len(a)
     if n < 3:
         raise InsufficientData(n, 3)
     if np.ptp(a) == 0 or np.ptp(b) == 0:
-        raise ValueError("a variable has zero variance: correlation is undefined")
+        return {"n_pairs": n, "r": None, "r_squared": None, "t": None, "df": n - 2, "p_value": None, "ci_lower": None, "ci_upper": None, "valid": False,
+                "reason_code": "ZERO_VARIANCE", "spearman_rho": None, "high_leverage": False}
     r = float(np.corrcoef(a, b)[0, 1])
     r = max(-1.0, min(1.0, r))
     df = n - 2
+    rho = float(np.corrcoef(stats.rankdata(a), stats.rankdata(b))[0, 1])
+    lev = 1 / n + (a - a.mean()) ** 2 / float(np.sum((a - a.mean()) ** 2))
+    extra = {"valid": True, "reason_code": None, "spearman_rho": rho, "high_leverage": bool(lev.max() > 4.0 / n)}
     if abs(r) >= 1 - 1e-15:
-        return {"n_pairs": n, "r": r, "r_squared": 1.0, "t": None, "df": df, "p_value": 0.0, "ci_lower": r, "ci_upper": r}
+        return {"n_pairs": n, "r": r, "r_squared": 1.0, "t": None, "df": df, "p_value": 0.0, "ci_lower": r, "ci_upper": r, **extra}
     t = r * math.sqrt(df / (1 - r * r))
     z = math.atanh(r)
     h = stats.norm.ppf(1 - alpha / 2) / math.sqrt(n - 3) if n > 3 else None
     return {"n_pairs": n, "r": r, "r_squared": r * r, "t": t, "df": df, "p_value": float(2 * stats.t.sf(abs(t), df)),
-            "ci_lower": None if h is None else math.tanh(z - h), "ci_upper": None if h is None else math.tanh(z + h)}
+            "ci_lower": None if h is None else math.tanh(z - h), "ci_upper": None if h is None else math.tanh(z + h), **extra}
 
 
 def spearman_correlation(x, y) -> dict:
@@ -497,12 +592,13 @@ def spearman_correlation(x, y) -> dict:
     n < 4 -> InsufficientData; a constant variable -> ValueError."""
     a, b = _x(x), _x(y)
     if len(a) != len(b):
-        raise ValueError("x and y need the same length")
+        raise BadArgument("x and y need the same length")
     n = len(a)
     if n < 4:
         raise InsufficientData(n, 4)
     if np.ptp(a) == 0 or np.ptp(b) == 0:
-        raise ValueError("a variable has zero variance: correlation is undefined")
+        return {"n_pairs": n, "rho": None, "t": None, "df": n - 2, "p_value": None, "p_method": None, "ties_x": 0, "ties_y": 0, "valid": False,
+                "reason_code": "ZERO_VARIANCE"}
     ra, rb = stats.rankdata(a), stats.rankdata(b)
     rho = float(np.corrcoef(ra, rb)[0, 1])
     ties_x, ties_y = n - len(np.unique(a)), n - len(np.unique(b))
@@ -515,11 +611,19 @@ def spearman_correlation(x, y) -> dict:
         cors = (rbp - rb.mean()) @ rav / (np.sqrt(np.sum((rbp - rb.mean()) ** 2, axis=1)) * np.sqrt(np.sum(rav ** 2)))
         p, method = float(np.mean(np.abs(cors) >= abs(rho) - 1e-12)), "exact"
     else:
-        p, method = (0.0 if t is None else float(2 * stats.t.sf(abs(t), df))), "t"
-    return {"n_pairs": n, "rho": rho, "t": t, "df": df, "p_value": p, "p_method": method, "ties_x": int(ties_x), "ties_y": int(ties_y)}
+        if t is None:                                     # rho = +-1: 1 - rho^2 = 0 in the t form, so the exact permutation value 2 / n! is used
+            p, method = (2.0 * math.exp(-float(np.sum(np.log(np.arange(2, n + 1))))) if ties_x == 0 and ties_y == 0 else 0.0), "exact"
+        else:
+            p, method = float(2 * stats.t.sf(abs(t), df)), "t"
+    return {"n_pairs": n, "rho": rho, "t": t, "df": df, "p_value": p, "p_method": method, "ties_x": int(ties_x), "ties_y": int(ties_y), "valid": True,
+            "reason_code": None}
 
 
 # ------------------------------------------------------------------ 79 / 80 regression
+
+ATTENUATION_NOTE = ("ordinary least squares assumes x is exact: when both variables carry measurement error (a gauge comparison) the slope is biased "
+                    "toward zero (attenuation); use a method for errors in both variables")
+
 
 def simple_regression(x, y, predict_at=None, alpha: float = ALPHA) -> dict:
     """OLS of y on x: slope b = Sxy/Sxx, intercept, R^2, s_e = sqrt(SSE/(n-2)), se(b), t, p, slope CI, prediction intervals at x0, and diagnostics
@@ -527,10 +631,10 @@ def simple_regression(x, y, predict_at=None, alpha: float = ALPHA) -> dict:
     from app.spc import distribution_checks as dc
     a, b = _x(x), _x(y)
     if len(a) != len(b):
-        raise ValueError("x and y need the same length")
+        raise BadArgument("x and y need the same length")
     n = len(a)
-    if n < 3:
-        raise InsufficientData(n, 3)
+    if n < 2:
+        raise InsufficientData(n, 2)
     sxx = float(np.sum((a - a.mean()) ** 2))
     if sxx == 0:
         raise InsufficientData(n, n, "all x values are equal: the slope is undefined")
@@ -541,6 +645,14 @@ def simple_regression(x, y, predict_at=None, alpha: float = ALPHA) -> dict:
     res = b - fit
     sse, sst = float(np.sum(res ** 2)), float(np.sum((b - b.mean()) ** 2))
     df = n - 2
+    if df == 0:                                         # two points fit exactly: no residual degrees of freedom, s_e and every interval are undefined
+        preds = [{"x0": float(x0), "y_hat": float(icpt + slope * x0), "pi_lower": None, "pi_upper": None,
+                  "extrapolated": bool(x0 < a.min() or x0 > a.max())} for x0 in (predict_at or [])]
+        return {"n": n, "slope": slope, "intercept": icpt, "r_squared": 1.0 if sst > 0 else None, "s_e": None, "slope_se": None, "slope_t": None, "slope_p": None,
+                "slope_ci": [None, None], "predictions": preds, "high_leverage": False, "sse": sse, "sst": sst, "note": "n = 2: the line passes through both points, s_e is undefined",
+                "attenuation_note": ATTENUATION_NOTE,
+                "diagnostics": {"durbin_watson": None, "residual_normality_p": None, "max_leverage": 1.0, "x_range": [float(a.min()), float(a.max())],
+                                "leverage_threshold": 4.0 / n, "high_leverage_points": []}}
     se_e = math.sqrt(sse / df)
     se_b = se_e / math.sqrt(sxx)
     tcrit = stats.t.ppf(1 - alpha / 2, df)
@@ -549,24 +661,26 @@ def simple_regression(x, y, predict_at=None, alpha: float = ALPHA) -> dict:
     for x0 in (predict_at or []):
         yh = icpt + slope * x0
         h = tcrit * se_e * math.sqrt(1 + 1 / n + (x0 - a.mean()) ** 2 / sxx)
-        preds.append({"x0": float(x0), "y_hat": float(yh), "pi_lower": float(yh - h), "pi_upper": float(yh + h)})
+        preds.append({"x0": float(x0), "y_hat": float(yh), "pi_lower": float(yh - h), "pi_upper": float(yh + h), "extrapolated": bool(x0 < a.min() or x0 > a.max())})
     lev = 1 / n + (a - a.mean()) ** 2 / sxx
     diag = {"durbin_watson": dc.durbin_watson(res)["d"] if np.any(res != 0) else None,
             "residual_normality_p": float(stats.shapiro(res).pvalue) if n >= 3 and np.ptp(res) > 0 else None,
-            "max_leverage": float(lev.max()), "x_range": [float(a.min()), float(a.max())]}
+            "max_leverage": float(lev.max()), "x_range": [float(a.min()), float(a.max())],
+            "leverage_threshold": 4.0 / n, "high_leverage_points": [int(i) for i in np.flatnonzero(lev > 4.0 / n)]}      # hat value above 2 (p + 1) / n
     return {"n": n, "slope": slope, "intercept": icpt, "r_squared": 1 - sse / sst if sst > 0 else None, "s_e": se_e, "slope_se": se_b, "slope_t": t,
             "slope_p": None if t is None else float(2 * stats.t.sf(abs(t), df)), "slope_ci": [slope - tcrit * se_b, slope + tcrit * se_b],
-            "predictions": preds, "diagnostics": diag, "high_leverage": bool(lev.max() > max(0.5, 3 * 2 / n)), "sse": sse, "sst": sst}
+            "predictions": preds, "diagnostics": diag, "high_leverage": bool(lev.max() > max(0.5, 3 * 2 / n)), "sse": sse, "sst": sst, "note": None,
+            "attenuation_note": ATTENUATION_NOTE}
 
 
-def multiple_regression(X, y, names=None) -> dict:
+def multiple_regression(X, y, names=None, vif_threshold: float = 5.0) -> dict:
     """OLS y = X b via numpy.linalg.lstsq (never inv(X'X) for the fit). X is n x p (no intercept column: it is added). Rank-deficient design ->
     PreconditionFailed COLLINEAR naming the columns; n <= p + 1 -> InsufficientData. Returns coefficients with se, t, p, VIF, R^2, adjusted R^2, F and
     the condition number of X."""
     xm = np.asarray(X, dtype="float64")
     yv = _x(y)
     if xm.ndim != 2 or len(xm) != len(yv) or not np.all(np.isfinite(xm)):
-        raise ValueError("X must be a finite n x p array matching y")
+        raise BadArgument("X must be a finite n x p array matching y")
     n, p = xm.shape
     if n <= p + 1:
         raise InsufficientData(n, p + 2)
@@ -580,8 +694,9 @@ def multiple_regression(X, y, names=None) -> dict:
     sse, sst = float(res @ res), float(np.sum((yv - yv.mean()) ** 2))
     df = n - p - 1
     s2 = sse / df
-    cov = s2 * np.linalg.inv(D.T @ D)
-    se = np.sqrt(np.diag(cov))
+    q, rmat = np.linalg.qr(D)                           # (D'D)^-1 = R^-1 R^-T from the QR factors: no explicit inversion of D'D
+    rinv = np.linalg.solve(rmat, np.eye(p + 1))
+    se = np.sqrt(s2 * np.sum(rinv ** 2, axis=1))
     vif = []
     for j in range(p):
         others = np.delete(xm, j, axis=1)
@@ -602,7 +717,7 @@ def multiple_regression(X, y, names=None) -> dict:
     f = None if r2 is None or sse == 0 else ((sst - sse) / p) / (sse / df)
     return {"n": n, "p": p, "coefficients": coef, "r_squared": r2, "adj_r_squared": None if r2 is None else 1 - (1 - r2) * (n - 1) / df, "s_e": math.sqrt(s2),
             "f": f, "f_p_value": None if f is None else float(stats.f.sf(f, p, df)), "condition_number": float(np.linalg.cond(D)),
-            "collinearity_warning": bool(any(v > 5 for v in vif))}
+            "collinearity_warning": bool(any(v > vif_threshold for v in vif)), "vif_threshold": vif_threshold}
 
 
 # ------------------------------------------------------------------ 81 power and sample size
@@ -620,8 +735,10 @@ def power_and_sample_size(design: str, sigma: float, delta: float, alpha: float 
     the power at that n. delta = 0, sigma <= 0 or power <= alpha -> ValueError."""
     if design not in ("two_sample", "one_sample", "paired"):
         raise ValueError("design must be two_sample, one_sample or paired")
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (sigma, delta, alpha, power)):
+        raise BadArgument("sigma, delta, alpha and power must be finite numbers")
     if not sigma > 0 or delta == 0 or not 0 < alpha < 1:
-        raise ValueError("sigma must be above 0, delta non-zero and alpha in (0, 1)")
+        raise BadArgument("sigma must be above 0, delta non-zero and alpha in (0, 1)")
     delta = abs(delta)
     if n is not None:
         if n < 2:
@@ -633,6 +750,10 @@ def power_and_sample_size(design: str, sigma: float, delta: float, alpha: float 
     za, zb = stats.norm.ppf(1 - alpha / 2), stats.norm.ppf(power)
     raw = k * ((za + zb) * sigma / delta) ** 2
     n_norm = max(2, math.ceil(raw - 1e-9))
+    if n_norm > 100000:                                  # no exact search at this size: the normal-approximation size is returned with a note
+        return {"n_per_group_raw": raw, "n_per_group_normal": n_norm, "n_per_group_exact": n_norm, "achieved_power": float(power),
+                "total_n": n_norm * (2 if design == "two_sample" else 1),
+                "note": "above 100 000 per group: the normal-approximation size is reported (no exact search); check delta and sigma"}
     m = max(2, n_norm - 3)
     while _power_t(m, sigma, delta, alpha, design) < power and m < 10 ** 6:
         m += 1

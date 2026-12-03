@@ -18,9 +18,9 @@ def test_44_histogram():
     assert_close(dc.freedman_diaconis_width(B), 2.2104, 1e-4)
     assert dc.sturges_bins(20) == 6 and math.ceil(7 / 2.2104) == 4
     h = dc.histogram_bins(B)
-    assert h["method"] == "freedman_diaconis" and len(h["bins"]) >= 5 and sum(b["count"] for b in h["bins"]) == 20
+    assert h["method"] == "freedman_diaconis" and [b["count"] for b in h["bins"]] == [3, 7, 7, 3] and sum(b["count"] for b in h["bins"]) == 20
     assert all(abs((b["hi"] - b["lo"]) - h["bin_width"]) < 1e-9 for b in h["bins"]) and h["origin"] == h["bins"][0]["lo"]
-    assert h["origin"] % h["bin_width"] == pytest.approx(0, abs=1e-9) or abs(h["origin"] / h["bin_width"] - round(h["origin"] / h["bin_width"])) < 1e-9
+    assert h["origin"] == 10.0 and h["bin_width"] == 1.75          # k = ceil(range / h) equal bins from the minimum (quality gate 109.1)
     r = dc.histogram_bins(B, resolution=1)
     assert r["bin_width"] >= 1 and r["bin_width"] % 0.5 == 0 and sum(b["count"] for b in r["bins"]) == 20
     m = dc.histogram_bins(B, bins=4)
@@ -148,8 +148,8 @@ def test_54_probability_plot():
     assert_close(blom[0], 1.9001, 1e-3)
     with pytest.raises(InsufficientData):
         dc.normal_probability_plot(B[:9])
-    with pytest.raises(ValueError):
-        dc.normal_probability_plot([4.0] * 12)
+    flat = dc.normal_probability_plot([4.0] * 12)                                    # guardrail 119.2: no plot and a reason code, not an error
+    assert flat["points"] == [] and flat["reason_code"] == "ZERO_VARIANCE"
     assert dc.normal_probability_plot(np.exp(np.random.default_rng(1).normal(0, .3, 30)), dist="lognorm")["r"] > 0.95
 
 
@@ -230,8 +230,7 @@ def test_59_to_61_autocorrelation():
     assert len(a["lags"]) == 2 and a["trend_detected"] is True
     with pytest.raises(InsufficientData):
         dc.autocorrelation_function(C)
-    with pytest.raises(ValueError):
-        dc.autocorrelation_function([2.0] * 40)
+    assert dc.autocorrelation_function([2.0] * 40)["valid"] is False         # zero variance: invalid result, not an exception
     rng = np.random.default_rng(2)
     w = dc.autocorrelation_function(rng.normal(0, 1, 100), times=np.arange(100))
     assert w["verdict"] in ("independent", "weak") and w["sampling_regular"] is True and w["ljung_box"]["h"] == 10
@@ -251,8 +250,7 @@ def test_59_to_61_autocorrelation():
     assert_close(d["d"], 2.957, 1e-3)
     assert_close(d["r1_approx"], -0.4785, 1e-3)
     assert dc.durbin_watson([1, 1, 1])["d"] == 0
-    with pytest.raises(ValueError):
-        dc.durbin_watson([0, 0, 0])
+    assert dc.durbin_watson([0, 0, 0])["valid"] is False          # perfect fit: invalid result, not an exception
 
 
 def test_62_runs():

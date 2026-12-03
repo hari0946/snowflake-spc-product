@@ -1,0 +1,98 @@
+@import "tailwindcss";
+
+/* Theme tokens copied from the design reference. Light is the default; the other two are chosen with the theme switcher. */
+:root {
+  color-scheme: light;
+  --bg: #faf6f3; --panel: #fff; --panel2: #fdeee4; --line: #e7dbd2; --fg: #2c2e2d; --mut: #66615e;
+  --red: #c9302a; --orange: #f58220; --orange-ink: #9c4a06; --card: #fff; --soft: #f6f1ed; --solid: #2c2e2d;
+  --ink2: #2c2e2d; --grid: #d9d0ca; --centre: #8a8480; --limit: #f58220; --bar: #4a4c4b; --badbg: #fbeae9; --goodbg: #e7f2ea; --goodink: #1f5c39;
+  --side-edge: #eadfd7; --side-bg: linear-gradient(180deg, #fff 0%, #fff 55%, #fcf7f3 100%);
+  --glow: radial-gradient(900px 600px at 100% 0, #ffe3d1, transparent 70%);
+  --banner: linear-gradient(115deg, #2c2e2d 0 68%, #c9302a 68% 95%, #f58220 95%);
+  --banner-narrow: linear-gradient(160deg, #2c2e2d 0 82%, #c9302a 82% 96%, #f58220 96%);
+  --bad: #c9302a;
+}
+html[data-ui="room"] {
+  color-scheme: dark;
+  --bg: #111416; --panel: #1a1e21; --panel2: #262b2f; --line: #333b41; --fg: #e8ecee; --mut: #a7b1b7;
+  --ink2: #e8ecee; --grid: #3b444a; --centre: #8b969d; --limit: #f58220; --bar: #8b969d; --badbg: #3a2022; --goodbg: #17342a; --goodink: #7fdcab;
+  --orange-ink: #ffb066; --card: #1d2225; --soft: #252b2f; --solid: #3b454c; --side-edge: #333b41; --side-bg: #1a1e21;
+  --glow: none; --bad: #ff7b72;
+  --banner: linear-gradient(115deg, #23282b 0 68%, #a82a25 68% 95%, #c96a16 95%);
+  --banner-narrow: linear-gradient(160deg, #23282b 0 82%, #a82a25 82% 96%, #c96a16 96%);
+}
+html[data-ui="contrast"] {
+  color-scheme: light;
+  --bg: #fff; --panel: #fff; --panel2: #fff0a8; --line: #000; --fg: #000; --mut: #111; --red: #a30000;
+  --ink2: #000; --grid: #767676; --centre: #222; --limit: #9a4500; --bar: #222; --badbg: #ffe1e1; --goodbg: #fff; --goodink: #004d22;
+  --orange-ink: #6b2f00; --card: #fff; --soft: #fff; --solid: #000; --side-edge: #000; --side-bg: #fff;
+  --glow: none; --bad: #a30000; --banner: #000; --banner-narrow: #000;
+}
+
+@theme inline {
+  --color-bg: var(--bg); --color-panel: var(--panel); --color-panel2: var(--panel2); --color-line: var(--line);
+  --color-fg: var(--fg); --color-mut: var(--mut); --color-brand: var(--red); --color-orange: var(--orange);
+  --color-orange-ink: var(--orange-ink); --color-card: var(--card); --color-soft: var(--soft); --color-solid: var(--solid);
+  --color-side-edge: var(--side-edge); --color-bad: var(--bad);
+  --font-display: 'Sora', system-ui, sans-serif;
+  --font-body: 'Manrope', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --breakpoint-nav: 781px;
+  --animate-rise: rise .55s cubic-bezier(.2, .7, .2, 1) backwards;
+  @keyframes rise { from { transform: translateY(14px); opacity: .3 } to { transform: none; opacity: 1 } }
+}
+
+@layer base {
+  html, body, #root { min-height: 100%; }
+  body { margin: 0; font: 15px/1.55 var(--font-body); color: var(--fg); background: var(--glow), var(--bg); }
+  h1, h2, h3 { font-family: var(--font-display); letter-spacing: -.015em; text-wrap: balance; }
+  button { cursor: pointer; font-weight: 700; }
+  button:disabled { cursor: default; }
+  :is(button, input, select, a, [tabindex]):focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  html[data-ui="contrast"] :focus-visible { outline: 3px solid #0047ff; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+}
+
+@layer components {
+  /* Chart drawings (the reference's rules): the drawings carry the light colours; the other themes recolour them. */
+  .chart-card svg { display: block; width: 100%; height: auto; }
+  .chart-scroll svg { display: block; width: 100%; min-width: 640px; height: auto; }
+  .chart-scroll .hit { fill: transparent; cursor: pointer; }
+  .chart-scroll .hit:hover { stroke: var(--ink2); stroke-width: 1; }
+  .chart-bad { background: var(--badbg); }
+  html[data-ui] .chart-box svg [stroke="#2c2e2d"] { stroke: var(--ink2); }
+  html[data-ui] .chart-box svg :is(circle, rect)[fill="#2c2e2d"] { fill: var(--ink2); }
+  html[data-ui] .chart-box svg [stroke="#d9d0ca"] { stroke: var(--grid); }
+  html[data-ui] .chart-box svg :is([stroke="#8a8480"], [stroke="#b9afa8"]) { stroke: var(--centre); }
+  html[data-ui] .chart-box svg [stroke="#f58220"] { stroke: var(--limit); }
+  html[data-ui] .chart-box svg text:is([fill="#6d6764"], [fill="#4a4745"]) { fill: var(--mut); }
+  html[data-ui] .chart-box svg text[fill="#9c4a06"] { fill: var(--orange-ink); }
+  html[data-ui] .chart-box svg rect[fill="#4a4c4b"] { fill: var(--bar); }
+  html[data-ui] .chart-box svg rect[fill="#f6f1ed"] { fill: var(--soft); }
+  html[data-ui="contrast"] .chart-box svg path[stroke="#2c2e2d"] { stroke-width: 2.2; }
+  html[data-ui="room"] .chart-box { box-shadow: none; }
+  /* Plant health */
+  .machine-bad { background: linear-gradient(180deg, #fff4f3, var(--card) 55%); }
+  html[data-ui] .machine-bad { background: var(--card); }
+  html[data-ui] .chip-good { background: var(--goodbg); color: var(--goodink); }
+  html[data-ui="room"] .plant-card { box-shadow: none; }
+  html[data-ui="contrast"] .plant-card { border: 2px solid #000; box-shadow: none; }
+  html[data-ui="contrast"] article.plant-card { border-top-width: 6px; }
+  html[data-ui] .plant-card svg [stroke="#2c2e2d"] { stroke: var(--ink2); }
+  html[data-ui] .plant-card svg circle[fill="#2c2e2d"] { fill: var(--ink2); }
+  html[data-ui] .plant-card svg [stroke="#f58220"] { stroke: var(--limit); }
+  html[data-ui] .plant-card svg [stroke="#d9d0ca"] { stroke: var(--grid); }
+  html[data-ui="contrast"] .chart-box { border-width: 2px; box-shadow: none; }
+  html[data-ui="contrast"] .chart-card { border-left-width: 6px; }
+  .auth-brand { background: linear-gradient(135deg, #252726, #3a3d3c); }
+  .auth-brand::after { content: ""; position: absolute; right: -1px; bottom: -1px; width: 40%; height: 60%; background: linear-gradient(135deg, rgb(0 0 0 / 0) 0 50%, #c9302a 50% 80%, #f58220 80%); opacity: .95; }
+  @media (min-width: 901px) { .auth-brand::after { width: 62%; height: 46%; } }
+  html[data-ui="room"] :is(.auth-card, .upload-box) { box-shadow: none; }
+  html[data-ui="contrast"] .upload-box { border-width: 2px; box-shadow: none; }
+  html[data-ui="contrast"] .upload-box.border-l-4 { border-left-width: 6px; }
+  html[data-ui="contrast"] .auth-card { border: 2px solid #000; box-shadow: none; }
+  .app-banner { background: var(--banner-narrow); }
+  @media (min-width: 781px) { .app-banner { background: var(--banner); } }
+  html[data-ui="contrast"] .app-banner { border-bottom: 8px solid #a30000; box-shadow: none; }
+  html[data-ui="contrast"] .stat-card { border-width: 2px; border-left-width: 6px; box-shadow: none; }
+}

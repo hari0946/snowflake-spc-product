@@ -108,7 +108,7 @@ def test_route_sample_a(monkeypatch):
     d, m = r.json()["data"], r.json()["meta"]
     assert d["n"] == 10 and d["reason_code"] is None and d["mean"] == 13.5
     assert_close(d["cv"], 0.1171, TOL) and round(d["cv_pct"], 2) == 11.71
-    assert set(d) == {"n", "mean", "s", "cv", "cv_pct", "reason_code"}
+    assert set(d) == {"n", "mean", "s", "cv", "cv_pct", "reason_code", "hint"}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
 
 

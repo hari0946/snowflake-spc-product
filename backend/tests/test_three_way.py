@@ -67,11 +67,13 @@ def test_unequal_n_pooled_and_harmonic_mean_flagged_approximate():
 
 def test_edges():
     with pytest.raises(InvalidInput):
-        tw([1.0, 2.0], [np.nan] * 2, [np.nan] * 2, [1, 1])
+        tw([1.0, 2.0, 3.0], [np.nan] * 3, [np.nan] * 3, [1, 1, 1])
     with pytest.raises(InsufficientData):
         tw([1.0], [1.0], [1.0], [5])
+    with pytest.raises(InsufficientData):                     # guardrail 48.2: fewer than 3 subgroups
+        tw([1.0, 2.0], [1.0, 1.0], [1.0, 1.0], [5, 5])
     with pytest.raises(ZeroVariance):
-        tw([1.0, 2.0], [0.0, 0.0], [0.0, 0.0], [5, 5])
+        tw([1.0, 2.0, 3.0], [0.0] * 3, [0.0] * 3, [5, 5, 5])
 
 
 # ---- routes ----

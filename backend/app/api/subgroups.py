@@ -2,7 +2,7 @@ from datetime import datetime
 
 from typing import Literal
 
-from fastapi import APIRouter, Query, Response
+from fastapi import Depends, APIRouter, Query, Response
 
 from app.errors import InvalidInput
 from app.meta import build_meta
@@ -96,7 +96,7 @@ async def get_constants(n: int, response: Response,
 
 
 @chart_router.post("/{chart_id}/limits/trial", response_model=Envelope[TrialLimitsOut])
-async def post_trial_limits(chart_id: int) -> Envelope[TrialLimitsOut]:
+async def post_trial_limits(chart_id: int, _mp: None = Depends(__import__("app.api.charts", fromlist=["modified_params"]).modified_params)) -> Envelope[TrialLimitsOut]:
     """Phase I trial limits for the chart's baseline window. Read-only: it saves neither limits nor exclusions."""
     out = await svc.trial_limits_of_chart(chart_id)
     return Envelope(data=TrialLimitsOut(**out.data), meta=build_meta(out.query_id, out.counts))

@@ -121,7 +121,7 @@ def series(monkeypatch, values, method="mr_of_means", ucl=None, query=""):
 def test_series_ratio_warnings_and_signal(monkeypatch):
     d = series(monkeypatch, list(SAMPLE_B) + [25, 25, 25, 25, 25])        # mean 25 > 18.8174
     assert d["chart_type"] == "XBAR_BETWEEN"
-    assert_close(d["ratio_between_to_within"], (2 / 1.128379) / (math.sqrt(2.5) / c4_n(17) / math.sqrt(5)), 1e-6)
+    assert_close(d["ratio_between_to_within"], (2 / 1.128379) / (4.0 / 2.3259289 / math.sqrt(5)), 1e-5)   # within sigma = R_bar / d2(n) for n 2..8 (quality gate 38.3: 2.30)
     assert d["warnings"] == ["SIGMA_METHODS_DIFFER"]
     assert d["limits"][0]["sigma_method"] == "mr_of_means" and d["limits"][0]["is_trial"] is True
     assert [s["rule_code"] for s in d["points"][4]["signals"]] == ["beyond_limit"]

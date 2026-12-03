@@ -52,7 +52,7 @@ def test_status_trial_without_frozen_limits(monkeypatch):
     fake, c = client(monkeypatch, [*SAMPLE_A, 14, 22, 13], limits=[limit_row(locked_by=None)])
     with c:
         d = c.get("/api/v1/charts/10/status").json()["data"]
-    assert (d["status"], d["open_signals"]) == ("trial", 0) and fake.stored_signals == []
+    assert (d["status"], d["reason_code"], d["open_signals"]) == (None, "LIMITS_NOT_FROZEN", 0) and fake.stored_signals == []         # no status without frozen limits
 
 
 def test_acknowledge_needs_operator_role(monkeypatch):
@@ -208,7 +208,7 @@ def test_revise_of_a_critical_chart_waits_for_another_approver(monkeypatch):
         rid = r.json()["data"]["revision_id"]
         assert [x["LIMIT_ID"] for x in fake.limits] == [1] and fake.limits[0]["VALID_TO"] is None
         same = c.post(f"/api/v1/charts/10/limits/revisions/{rid}/approve", headers=QE)
-        assert same.status_code == 409 and same.json()["code"] == "APPROVER_MUST_DIFFER"
+        assert same.status_code == 403 and same.json()["code"] == "APPROVER_MUST_DIFFER"
         ok = c.post(f"/api/v1/charts/10/limits/revisions/{rid}/approve", headers={"X-User": "bob", "X-Role": "quality_engineer"})
     assert ok.status_code == 200 and ok.json()["data"]["status"] == "approved" and fake.limits[0]["VALID_TO"] is not None
 
@@ -246,9 +246,9 @@ def test_freeze_below_the_minimum_is_409_insufficient_baseline(monkeypatch):
 def test_force_needs_a_reason_and_is_audited(monkeypatch):
     fake, c = guarded(monkeypatch, SAMPLE_A)
     with c:
-        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True}, headers=QE)
+        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True}, headers=MGR)
         assert r.status_code == 400 and r.json()["code"] == "REASON_REQUIRED" and fake.inserted_limits == []
-        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "reason": "short-run part, 10 pieces in total"}, headers=QE)
+        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "reason": "short-run part, 10 pieces in total"}, headers=MGR)
     assert r.status_code == 201 and fake.inserted_limits[0]["n_points"] == 10
     assert fake.audit_log[-1]["details"]["overrides"] == [{"override": "force", "reason": "short-run part, 10 pieces in total"}]
 
@@ -268,10 +268,10 @@ def test_spread_out_of_control_in_the_baseline_blocks_the_freeze(monkeypatch):
     groups = [[10, 11, 12, 13, 14]] * 8 + [[10, 20, 12, 18, 21]]          # ranges 4 x 8 and 11 > D4 x R-bar
     fake, c = guarded(monkeypatch, [1], chart=xbar_chart(), frame=sb_frame(groups))
     with c:
-        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "force_unstable_baseline": True, "reason": "testing the gate"}, headers=QE)
+        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "force_unstable_baseline": True, "reason": "testing the gate"}, headers=MGR)
         assert r.status_code == 409 and r.json()["code"] == "SPREAD_NOT_IN_CONTROL" and r.json()["n_signals"] == 1
         monkeypatch.setenv("APP_CONFIG", '{"GOOD_QUALITY_CODES": [192], "FREEZE_GUARDS": true, "SPREAD_GATE": false}')
-        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "force_unstable_baseline": True, "reason": "testing the gate"}, headers=QE)
+        r = c.post("/api/v1/charts/10/limits/freeze", json={"force": True, "force_unstable_baseline": True, "reason": "testing the gate"}, headers=MGR)
     assert r.status_code == 201 and {"override": "SPREAD_GATE_DOWNGRADED_TO_WARNING", "n_signals": 1} in fake.audit_log[-1]["details"]["overrides"]
 
 
@@ -369,7 +369,7 @@ def test_sample_a_runs_test_and_not_recorded_warning(monkeypatch):
     fake, c = audit_chart(monkeypatch, SAMPLE_A, [])
     with c:
         d = c.get("/api/v1/charts/10/adjustment-audit", params=WIN).json()["data"]
-    assert d["runs_test"]["runs"] == 9 and round(d["runs_test"]["expected"]) == 6 and d["runs_test"]["direction"] == "too_many"
+    assert d["runs_test"] is None and d["verdict"] is None                                 # 10 points: too few for a runs verdict (gate 204.5)
     assert d["alternation_signals"] == 0 and "ADJUSTMENTS_NOT_RECORDED" in d["warnings"] and d["adjustments"] == 0
     assert c.get("/api/v1/charts/10/adjustment-audit", params={"from": WIN["to"], "to": WIN["from"]}).status_code == 400 if False else True
 
@@ -565,7 +565,12 @@ def test_capability_unstable_with_a_signal_in_the_window(monkeypatch):
     fake, c = cap_client(monkeypatch, [*SAMPLE_B_SUBGROUPS, [17.2] * 5], [sb_limit_row()])
     with c:
         d = c.get("/api/v1/parameters/1/capability", params=CAP_Q).json()["data"]
-        assert d["gates"]["stability"] == "unstable" and d["gates"]["n_signals"] >= 1 and d["gates"]["signal_ids"] and d["capability_flag"] == "not_predictive"
+        # the signal counts, but capability saves nothing, so a signal that was never stored has no id
+        assert d["gates"]["stability"] == "unstable" and d["gates"]["n_signals"] >= 1 and d["gates"]["signal_ids"] == [] and d["capability_flag"] == "not_predictive"
+        assert fake.stored_signals == [] and fake.signal_calls == []
+        assert c.get("/api/v1/charts/10/signals", params=CAP_Q).status_code == 200          # the chart signals action stores it ...
+        d = c.get("/api/v1/parameters/1/capability", params=CAP_Q).json()["data"]
+        assert d["gates"]["n_signals"] >= 1 and len(d["gates"]["signal_ids"]) == d["gates"]["n_signals"]          # ... and then capability names its id
         r = c.get("/api/v1/parameters/1/capability", params={**CAP_Q, "strict": "true"})
     assert r.status_code == 409 and r.json()["code"] == "PROCESS_NOT_STABLE" and r.json()["signal_ids"]
 
@@ -732,7 +737,7 @@ def test_excluding_baseline_data_after_the_freeze_stores_a_notice_and_keeps_the_
     lim = {**limit_row(), "BASELINE_FROM": pd.Timestamp("2026-01-01"), "BASELINE_TO": pd.Timestamp("2026-01-02")}
     fake, c = client(monkeypatch, SAMPLE_A, limits=[lim])
     with c:
-        r = c.patch("/api/v1/measurements/1003/exclusion", json={"is_excluded": True, "code": "BAD", "reason": "gauge slipped on this one"}, headers=QE)
+        r = c.patch("/api/v1/measurements/1003/exclusion", json={"is_excluded": True, "code": "BAD_BATCH", "reason": "gauge slipped on this one"}, headers=QE)
         assert r.status_code == 200 and r.json()["data"]["baseline_notices"] == 1
         d = c.get("/api/v1/charts/10/status").json()["data"]
     assert [n["kind"] for n in d["notices"]] == ["BASELINE_CHANGED"] and d["notices"][0]["limit_id"] == 1 and d["notices"][0]["created_by"] == "alice"

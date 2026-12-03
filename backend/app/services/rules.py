@@ -18,6 +18,7 @@ def effective_codes(rule_set: str, rules_in, chart_type: str):
         for c, _ in plan:
             if c not in R.RULES:
                 raise InvalidInput(f"unknown rule_code {c!r}")
+        R.check_rule_params(plan)
         R.check_rules_for_chart([c for c, _ in plan], chart_type)
         return plan
     if rules_in:
@@ -29,7 +30,7 @@ def effective_codes(rule_set: str, rules_in, chart_type: str):
         try:
             R.check_rules_for_chart([c], chart_type)
             plan.append((c, None))
-        except R.RuleNotAllowed:
+        except (R.RuleNotAllowed, R.RuleNotApplicable):
             pass
     return plan
 
@@ -73,7 +74,7 @@ async def _speed_figures(chart, ctype, codes) -> dict:
         return {}
     n = chart.get("SUBGROUP_SIZE")
     n = 1 if n is None or n != n or not ctype.subgroup_chart else int(n)
-    gap, _ = await _observed_interval(chart)
+    gap, _, _ = await _observed_interval(chart)
     r = await executor.run_light(logic.false_alarms_against_detection_speed, keys, (0.5, 1.0, 1.5, 2.0), gap, n, appconfig.get_false_alarm_arl0_min())
     frozen = [x for x in (await repo.fetch_limits(chart["CHART_ID"], datetime(1900, 1, 1), datetime(9999, 12, 31))).frame["LOCKED_BY"] if x is not None and x == x]
     return {"arl1_by_shift": {str(k): v for k, v in r["arl1_by_shift"].items()}, "false_alarms_per_month": r["false_alarms_per_month"],
@@ -84,5 +85,6 @@ async def _speed_figures(chart, ctype, codes) -> dict:
 
 def catalogue() -> dict:
     return {"rules": [{"rule_code": c, "name": R.rule_name(c), "family": R.RULE_INFO.get(c, ("other", None))[0],
-                       "window_false_alarm_probability": R.RULE_INFO.get(c, ("other", None))[1], "arl_key": rl.ENGINE_TO_ARL.get(c)} for c in sorted(R.RULES)],
+                       "window_false_alarm_probability": R.RULE_INFO.get(c, ("other", None))[1], "arl_key": rl.ENGINE_TO_ARL.get(c),
+                       "arl0": R.rule_arl(c), "min_points": R.min_points(c), "hint": R.RULE_HINTS.get(c)} for c in sorted(R.RULES)],
             "rule_sets": {k: list(v) for k, v in R.RULE_SETS.items()}}

@@ -77,6 +77,7 @@ class ChartType:
     per_point_methods: tuple[str, ...] = ()              # stored sigma is a within sigma: limits per point from n
     reference_n_methods: tuple[str, ...] = ()            # stored sigma is sigma_xbar at the baseline n
     trial_below_k: int | None = None                     # fewer baseline subgroups than this: limits are trial
+    modified: bool = False                               # MODIFIED: acceptance (modified) limits from the specification and the within sigma; beyond_limit only
 
 
 def imr_plot_points(frame: pd.DataFrame) -> PlotPoints:
@@ -115,6 +116,11 @@ def imr_limits(values: np.ndarray, sigma_method: str = "mr") -> LimitResult:
 def xbar_s_variable_plot_points(frame: pd.DataFrame, statistic: str = "mean") -> PlotPoints:
     """One point per subgroup (SUBGROUP_KEY), in time order: xbar, n, s (NaN for n = 1). The point id is the
     MEASUREMENT_ID of the subgroup's last reading and t its time; subgroup_id numbers the subgroups from 1."""
+    if len(frame) and frame["SUBGROUP_KEY"].isna().any():            # mode 'column' needs SUBGROUP_ID on every reading: no silent fallback
+        from app.errors import PreconditionFailed
+        n_missing = int(frame["SUBGROUP_KEY"].isna().sum())
+        raise PreconditionFailed("SUBGROUP_ID_MISSING", f"{n_missing} reading(s) have no SUBGROUP_ID but the chart takes its subgroups from "
+                                 "that column (SUBGROUP_MODE 'column'): supply SUBGROUP_ID or choose subgroup size / time", n_missing=n_missing)
     f = frame[frame["SUBGROUP_KEY"].notna()].reset_index(drop=True)
     empty = np.array([], dtype="float64")
     if len(f) == 0:
@@ -215,6 +221,9 @@ def s2_limits(pts: PlotPoints) -> LimitResult:
     """CL = pooled variance, UCL/LCL = CL chi2(1 - alpha/2, alpha/2; df) / df with alpha = 0.0027 (s2_variance_chart)."""
     from app.spc.charts_variables import s2_variance_chart
     r = s2_variance_chart(pts.values, pts.n)
+    if r.reason_code is not None:                                # no limit row is built from an undefined quantile
+        from app.errors import LimitsInconsistent
+        raise LimitsInconsistent(f"S2 limits undefined ({r.reason_code})")
     return LimitResult(r.cl, r.ucl, r.lcl, r.sigma, "s2_chi2", r.k)
 
 
@@ -245,7 +254,7 @@ def xbar_between_limits(pts: PlotPoints, sigma_method: str = "mr_of_means") -> L
     """CL = mean of the subgroup means, sigma of the chosen method, limits CL +/- 3 sigma
     (x_bar_chart_with_between_subgroup_limits)."""
     from app.spc.charts_variables import x_bar_chart_with_between_subgroup_limits
-    r = x_bar_chart_with_between_subgroup_limits(pts.values, pts.s, pts.n, sigma_method)
+    r = x_bar_chart_with_between_subgroup_limits(pts.values, pts.s, pts.n, sigma_method, pts.r)
     return LimitResult(r.cl, r.ucl, r.lcl, r.sigma, r.sigma_method, r.k)
 
 
@@ -273,6 +282,19 @@ def xbar_r_limits(pts: PlotPoints) -> LimitResult:
     return LimitResult(r.cl, r.ucl, r.lcl, r.sigma_xbar, "rbar", r.k)
 
 
+def modified_limits_for(pts: "PlotPoints", usl: float | None = None, lsl: float | None = None, delta: float = 0.01, alpha: float = 0.00135) -> LimitResult:
+    """Modified (acceptance) limits on subgroup means: sigma_within = R_bar / d2 of the baseline subgroups (the X-bar / R chart's within sigma), delta (0.01) and alpha (0.00135)
+    as requested (request parameters); CL = the grand mean of the subgroup means. sigma is stored as sigma_xbar = sigma_within / sqrt(n) (as for XBAR_R).
+    A one-sided specification gives only its limit (the other is None); no specification -> 409 SPEC_REQUIRED, limits that would cross -> 409 NO_FEASIBLE_LIMITS."""
+    from app.spc.charts_variables import modified_limits_acceptance_control_chart, x_bar_chart_with_r
+    base = x_bar_chart_with_r(pts.values, pts.r, pts.n)
+    m = modified_limits_acceptance_control_chart(usl, lsl, base.sigma_within, base.n, delta, alpha)
+    if m.reason_code is not None:
+        from app.errors import PreconditionFailed
+        raise PreconditionFailed(m.reason_code, "The modified limits cannot be computed: a normal quantile is not finite for this delta / alpha")
+    return LimitResult(base.cl, m.ucl, m.lcl, base.sigma_xbar, "rbar_modified", base.k)
+
+
 CHART_TYPES: dict[str, ChartType] = {
     "I_MR": ChartType("I_MR", imr_plot_points, imr_limits, lambda pts, method="mr": imr_limits(pts.values, method),
                       individuals=True, sigma_methods=("mr", "median_mr")),
@@ -280,6 +302,7 @@ CHART_TYPES: dict[str, ChartType] = {
                                  subgroup_chart=True, per_point_methods=("pooled_s_variable",)),
     "XBAR_R": ChartType("XBAR_R", xbar_r_plot_points, None, xbar_r_limits, subgroup_chart=True, check=xbar_r_check,
                         spread_gate="range", trial_below_k=20),
+    "MODIFIED": ChartType("MODIFIED", xbar_r_plot_points, None, modified_limits_for, subgroup_chart=True, check=xbar_r_check, spread_gate="range", trial_below_k=20, modified=True),
     "I_OVERALL": ChartType("I_OVERALL", imr_plot_points, i_overall_limits, lambda pts: i_overall_limits(pts.values),
                            individuals=True, overall_limits=True, trial_below_k=30),
     "MEDIAN_XR": ChartType("MEDIAN_XR", median_plot_points, None, median_limits, subgroup_chart=True, check=median_check,

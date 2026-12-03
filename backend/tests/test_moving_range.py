@@ -100,7 +100,7 @@ def test_route_sample_a(monkeypatch):
     r = get(monkeypatch, SAMPLE_A)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert set(d) == {"n", "n_mr", "mr_bar", "sigma_mr", "points", "hint"}
+    assert set(d) == {"n", "n_mr", "mr_bar", "sigma_mr", "points", "hint", "n_gaps"}
     assert (d["n"], d["n_mr"], d["hint"]) == (10, 9, None)
     assert_close(d["mr_bar"], 23 / 9, TOL)
     assert_close(d["sigma_mr"], 2.2648, TOL)

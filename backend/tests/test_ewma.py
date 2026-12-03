@@ -278,7 +278,10 @@ def test_steady_state_rejects_small_lambda_and_zero_sigma():
 
 def test_chart_with_steady_state_form_uses_constant_limits():
     r = ewma_chart(X, T5, 13.0, 1.5, 0.2, 3.0, limit_form="steady_state")
-    assert all(abs(u - 14.5) < 1e-12 for u in r.ucl) and all(abs(l - 11.5) < 1e-12 for l in r.lcl)
+    ex = ewma_chart(X, T5, 13.0, 1.5, 0.2, 3.0)
+    k = ss(13.0, 1.5, 0.2, 3.0).converged_at_i - 1                                  # index of the first point that may use the steady-state limits
+    assert all(abs(u - ex_u) < 1e-12 for u, ex_u in zip(r.ucl[:k], ex.ucl[:k]))     # before convergence: exact limits (guardrail 59.3)
+    assert all(abs(u - 14.5) < 1e-12 for u in r.ucl[k:]) and all(abs(l - 11.5) < 1e-12 for l in r.lcl[k:])
     with pytest.raises(ValueError):
         ewma_chart(X, T5, 13.0, 1.5, 0.2, 3.0, limit_form="other")
 
@@ -300,9 +303,8 @@ def test_series_design_block_and_limit_form(monkeypatch):
         assert c.get("/api/v1/charts/10/series", params={**Q, "limit_form": "other"}).status_code == 400
     assert exact["design"]["limit_form"] == "exact" and steady["design"]["limit_form"] == "steady_state"
     assert_close(exact["points"][0]["ucl"], 13.9)
-    assert_close(steady["points"][0]["ucl"], 14.5)
-    assert_close(steady["points"][0]["lcl"], 11.5)
-    assert exact["points"][0]["signals"] != [] and steady["points"][0]["signals"] == []          # z = 14.2 beyond 13.9 but inside 14.5
+    assert_close(steady["points"][0]["ucl"], 13.9)                                  # before converged_at_i (9) the exact limits are kept
+    assert exact["points"][0]["signals"] != [] and steady["points"][0]["signals"] != []
 
 
 def test_limit_form_only_for_ewma_charts_and_lambda_floor(monkeypatch):

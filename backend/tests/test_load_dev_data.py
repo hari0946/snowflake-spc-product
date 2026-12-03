@@ -66,7 +66,7 @@ def test_schema_names_rejected(name):
 
 def test_sql_comes_from_the_setup_script_with_the_schema_substituted():
     tables = ld.app_table_statements("DEV")
-    assert len(tables) == 17 and all("CORE." not in t and t.startswith("CREATE TABLE IF NOT EXISTS DEV.") for t in tables)
+    assert len(tables) == 22 and all("CORE." not in t and t.startswith("CREATE TABLE IF NOT EXISTS DEV.") for t in tables)
     view = ld.measurement_view_statement("DEV")
     assert "reference(" not in view and "FROM DEV.READINGS" in view and "FROM DEV.UPLOADED_READINGS" in view
     assert "UNION ALL" in view and "DEV.DIM_PARAMETER" in view and "CORE." not in view

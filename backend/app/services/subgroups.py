@@ -117,6 +117,9 @@ async def sigma_of_parameter(param_id: int, method: str, subgroup_size: int | No
                    m.query_ids[-1], m.counts)
 
 
+PROCESS_NOT_STABLE_SHARE = 0.10      # more than this share of the baseline excluded: the process is not shown to be stable
+
+
 async def trial_limits_of_chart(chart_id: int) -> Outcome:
     """Phase I trial limits for the chart's baseline window and chart type. Read-only: nothing is written. Points listed
     in CTRL_EXCLUSION with a non-empty REASON have a documented cause: they are kept in the first pass and excluded only
@@ -145,4 +148,7 @@ async def trial_limits_of_chart(chart_id: int) -> Outcome:
         data["warnings"] = ["MEASUREMENT_RESOLUTION"] if (await lsvc.resolution_check(chart_id)).data["status"] != "adequate" else []
     except Exception:           # noqa: BLE001  no resolution verdict for this chart type
         data["warnings"] = []
+    total = int(r.n_used) + int(r.n_excluded)
+    if total and r.n_excluded / total > PROCESS_NOT_STABLE_SHARE + 1e-12:     # more than about 10 % of the baseline had to go
+        data["warnings"].append("PROCESS_NOT_STABLE")
     return Outcome(data, m.query_ids[-1], m.counts)

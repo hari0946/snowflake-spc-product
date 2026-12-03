@@ -30,12 +30,34 @@ async def _baseline_counts(param_id, measured_at, extra_id: int | None):
     return worst
 
 
+MAX_REASON_LENGTH = 500            # characters; the stored text is never longer
+MAX_CODE_LENGTH = 50
+
+
+def _check_reason_text(reason: str | None, code: str | None) -> None:
+    """A reason (and code) may not hold control characters (NUL, newline, escape, ...) and may not exceed the column length.
+    Other text, SQL-looking text included, is legal: it is stored through bound parameters and never interpreted."""
+    for name, text, limit in (("reason", reason, MAX_REASON_LENGTH), ("code", code, MAX_CODE_LENGTH)):
+        if text is None:
+            continue
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise InvalidInput(f"the {name} may not contain control characters")
+        if len(text) > limit:
+            raise InvalidInput(f"the {name} may not be longer than {limit} characters (got {len(text)})")
+
+
 async def set_measurement_exclusion(measurement_id: int, is_excluded: bool, reason: str | None, user: str, code: str | None = None, event_id: int | None = None) -> Outcome:
     """Exclude or re-include one reading: an audited action with a reason code and text (never deletes the row). Exclusion withdraws the signals of the point
     (closed with the exclusion reason) and may not push the baseline above 10 % excluded (409 EXCLUSION_LIMIT_EXCEEDED)."""
     m = (await repo.fetch_measurement(measurement_id)).row
     if m is None:
         raise MeasurementNotFound(measurement_id)
+    _check_reason_text(reason, code)
+    if code is not None and code.strip() and code.strip().upper() not in appconfig.get_exclusion_codes():
+        class ReasonCodeNotAllowed(InvalidInput):
+            code = "REASON_CODE_NOT_ALLOWED"
+        raise ReasonCodeNotAllowed(f"reason code {code.strip()[:30]!r} is not in the allow-list {appconfig.get_exclusion_codes()}")
+    code = None if code is None else code.strip().upper()
     guards = appconfig.get_flag("EXCLUSION_GUARDS", True)
     try:
         if guards:
@@ -78,3 +100,22 @@ async def list_exclusions(param_id: int) -> Outcome:
              "code": r["CODE"], "event_id": None if r["EVENT_ID"] is None else int(r["EVENT_ID"]), "excluded_by": r["EXCLUDED_BY"],
              "excluded_at": None if r["EXCLUDED_AT"] is None else pd.Timestamp(r["EXCLUDED_AT"]).to_pydatetime()} for r in f.to_dict("records")]
     return Outcome(rows, res.query_id)
+
+
+async def bulk_exclude(ids: list[int], code: str, reason: str, event_id: int, user: str) -> Outcome:
+    """Exclude many readings under one linked FACT_EVENT. All readings and the event are checked before the first write (all or nothing on the checks)."""
+    if len(set(ids)) != len(ids):
+        raise InvalidInput("measurement_ids must be distinct")
+    ev = (await repo.fetch_event(event_id)).row
+    if ev is None:
+        raise InvalidInput(f"a bulk exclusion needs a linked FACT_EVENT: event_id {event_id} was not found")
+    for mid in ids:
+        if (await repo.fetch_measurement(mid)).row is None:
+            raise MeasurementNotFound(mid)
+    _check_reason_text(reason, code)
+    withdrawn, done = 0, []
+    for mid in ids:
+        out = await set_measurement_exclusion(mid, True, reason, user, code, event_id)
+        withdrawn += int(out.data.get("signals_withdrawn", 0))
+        done.append(mid)
+    return Outcome({"n_excluded": len(done), "event_id": event_id, "code": code.strip().upper(), "measurement_ids": done, "signals_withdrawn": withdrawn}, "q-bulk-exclusion")

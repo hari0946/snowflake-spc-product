@@ -3,6 +3,7 @@
 400 INVALID_INPUT (incl. request validation)  404 unknown object  409 precondition not met
 422 for INSUFFICIENT_DATA {n_found, n_required}, WINDOW_TOO_LARGE {max_rows} and ZERO_VARIANCE.
 """
+import re
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -23,10 +24,26 @@ class AppError(Exception):
     def body(self) -> dict[str, Any]:
         return {"code": self.code, "detail": self.detail, **self.extra}
 
+    def __reduce__(self):
+        """Picklable whatever the subclass constructor looks like, so an error raised in the process pool reaches the caller intact."""
+        return (_rebuild_app_error, (type(self), self.code, self.detail, self.extra))
+
+
+def _rebuild_app_error(cls, code, detail, extra):
+    err = Exception.__new__(cls)
+    Exception.__init__(err, detail)
+    err.code, err.detail, err.extra = code, detail, extra
+    return err
+
 
 class InvalidInput(AppError):
     status_code = 400
     code = "INVALID_INPUT"
+
+
+class LotIdRequired(InvalidInput):
+    """400. A Levey-Jennings chart needs the control lot of every result (V_MEASUREMENT.LOT_ID); a result without one cannot be assigned to a lot."""
+    code = "LOT_ID_REQUIRED"
 
 
 class NotFound(AppError):
@@ -47,6 +64,11 @@ class PreconditionFailed(AppError):
 class MixedStreams(InvalidInput):
     """400. The chart's window holds readings of more than one (MACHINE_ID, PRODUCT_ID) stream."""
     code = "MIXED_STREAMS"
+
+
+class MixedUnits(InvalidInput):
+    """400. One request names more than one parameter; a range across different units is meaningless."""
+    code = "MIXED_UNITS"
 
 
 class InvalidInspection(InvalidInput):
@@ -108,9 +130,19 @@ class Unauthenticated(AppError):
     code = "UNAUTHENTICATED"
 
 
+class TooManyAttempts(AppError):
+    status_code = 429
+    code = "TOO_MANY_ATTEMPTS"
+
+
 class Forbidden(AppError):
     status_code = 403
     code = "FORBIDDEN"
+
+
+class ApproverMustDiffer(Forbidden):
+    """A critical chart's limit revision cannot be approved by the person who requested it."""
+    code = "APPROVER_MUST_DIFFER"
 
 
 class ConstantsVersionNotFound(NotFound):
@@ -141,6 +173,50 @@ class ParameterNotFound(NotFound):
         super().__init__(f"No parameter with PARAM_ID {param_id!r}")
 
 
+class BadArgument(InvalidInput, ValueError):
+    """400, and still a ValueError for pure-function callers that already catch that."""
+
+
+class ConstantsCorrupt(AppError):
+    """500 with a controlled body: the constants table holds a value that cannot be right (d2 = 0, NaN, ...). No stack trace reaches the client."""
+    status_code = 500
+    code = "CONSTANTS_TABLE_CORRUPT"
+
+
+class NonPositiveData(AppError):
+    """422. A transformation that needs positive readings was given zero or negative ones (a recorded shift makes them positive)."""
+    status_code = 422
+    code = "NON_POSITIVE_DATA"
+
+
+class OptimiserFailed(AppError):
+    """422. A numerical search hit its iteration cap or time budget, or produced a non-finite result: nothing is stored and the reason code says which."""
+    status_code = 422
+    code = "OPTIMISER_FAILED"
+
+    def __init__(self, detail: str, reason_code: str) -> None:
+        super().__init__(detail, reason_code=reason_code)
+
+
+class LimitsInconsistent(AppError):
+    """500 with a controlled body: computed limits broke 0 <= LCL < CL < UCL, so none are returned."""
+    status_code = 500
+    code = "LIMITS_INCONSISTENT"
+
+
+class ConstantsVersionMismatch(PreconditionFailed):
+    """409. Factors from different CONSTANTS_VERSIONs must never be combined in one calculation."""
+
+    def __init__(self, versions) -> None:
+        super().__init__("CONSTANTS_VERSION_MISMATCH", f"factors from different constants versions cannot be mixed: {sorted(map(str, set(versions)))}",
+                         versions=sorted(map(str, set(versions))))
+
+
+class RuleNotApplicable(InvalidInput):
+    """400. A normal-theory zone or run rule was requested on a chart / panel whose statistic is not normal (R, S, MR panels use the beyond-limit rule only)."""
+    code = "RULE_NOT_APPLICABLE"
+
+
 class UnsupportedChartType(InvalidInput):
     code = "UNSUPPORTED_CHART_TYPE"
 
@@ -152,6 +228,19 @@ def _json(status: int, body: dict[str, Any]) -> JSONResponse:
     return JSONResponse(status_code=status, content=body)
 
 
+_ECHOABLE = re.compile(r"^[\w.%+\-]{1,40}$")
+
+
+def _offending(e: dict[str, Any]) -> str:
+    """' (got 101)': names the rejected value when it is a short plain token or number. Anything with spaces, quotes or
+    other punctuation (SQL-looking text, free text) is never echoed back."""
+    value = e.get("input")
+    if isinstance(value, bool) or value is None or not isinstance(value, (str, int, float)):
+        return ""
+    text = str(value)
+    return f" (got {text})" if _ECHOABLE.match(text) else ""
+
+
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
@@ -160,7 +249,7 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
         detail = "; ".join(
-            f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()
+            f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}{_offending(e)}" for e in exc.errors()
         )
         return _json(400, {"code": "INVALID_INPUT", "detail": detail})
 
@@ -177,3 +266,21 @@ def register_error_handlers(app: FastAPI) -> None:
 class ReasonRequired(InvalidInput):
     """400. An exclusion (or re-inclusion) needs a reason code and a reason of at least 10 characters."""
     code = "REASON_REQUIRED"
+
+
+class OverlappingGroups(InvalidInput):
+    code = "OVERLAPPING_GROUPS"
+
+
+class PairingKeyRequired(InvalidInput):
+    code = "PAIRING_KEY_REQUIRED"
+
+
+class TargetRequired(InvalidInput):
+    code = "TARGET_REQUIRED"
+
+
+class InvalidInterval(AppError):
+    """The sampling interval is missing, zero or negative: an average time to signal cannot be formed."""
+    status_code = 422
+    code = "INVALID_INTERVAL"

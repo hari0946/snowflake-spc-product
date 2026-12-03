@@ -77,7 +77,8 @@ def test_setup_script_sections():
     assert "CREATE COMPUTE POOL IF NOT EXISTS" in sql and "CREATE SERVICE IF NOT EXISTS CORE.SPC_SERVICE" in sql
     assert "QUERY_WAREHOUSE" in sql and "GRANT SERVICE ROLE CORE.SPC_SERVICE!ALL_ENDPOINTS_USAGE" in sql
     for t in APP_TABLES:
-        assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.{t} TO APPLICATION ROLE app_public" in sql
+        grant = "GRANT SELECT, INSERT ON TABLE" if t == "AUDIT_LOG" else "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE"      # the audit log is append-only
+        assert f"{grant} CORE.{t} TO APPLICATION ROLE app_public" in sql
         assert re.search(rf"CREATE TABLE IF NOT EXISTS CORE\.{t}\b", sql)
 
 

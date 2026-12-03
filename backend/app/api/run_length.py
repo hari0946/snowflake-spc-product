@@ -1,9 +1,11 @@
+from typing import Literal
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 
 from app.errors import InvalidInput
 from app.meta import build_meta
 from app.models import run_length as M
-from app.models.schemas import Envelope
+from app.models.schemas import Envelope, MetaSeeded
 from app.responses import ERROR_RESPONSES
 from app.services import run_length as svc
 
@@ -44,9 +46,17 @@ async def post_subgroup_size(req: M.SubgroupSizeIn):
     return _env(M.SubgroupSizeOut, await svc.subgroup_size(req))
 
 
-@rule_sets.get("/arl", response_model=Envelope[M.RuleArlOut])
-async def get_rule_arl(rules: str = Query(description="comma list of rule codes, e.g. WE1,WE2,WE3,WE4"), shift: float = Query(default=0.0)):
+class RuleEnvelope(BaseModel):
+    data: M.RuleArlOut
+    meta: MetaSeeded
+
+
+@rule_sets.get("/arl", response_model=RuleEnvelope)
+async def get_rule_arl(rules: str = Query(description="comma list of rule codes, e.g. WE1,WE2,WE3,WE4"), shift: float = Query(default=0.0, allow_inf_nan=False),
+                       method: Literal["markov", "simulation"] = Query(default="markov"), n_runs: int = Query(default=200000, ge=2, le=1_000_000, description="simulation runs (capped at 1 000 000)")):
     rl = [r.strip() for r in rules.split(",") if r.strip()]
     if not rl:
         raise InvalidInput("give at least one rule")
-    return _env(M.RuleArlOut, await svc.rule_arl(rl, shift))
+    out = await svc.rule_arl(rl, shift, method, n_runs)
+    meta = build_meta(out.query_id, out.counts)
+    return RuleEnvelope(data=M.RuleArlOut(**out.data), meta=MetaSeeded(**meta.model_dump(), seed=out.data.get("seed", 12345) if method == "simulation" else None))

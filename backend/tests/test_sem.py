@@ -60,8 +60,8 @@ def test_zero_spread_gives_zero_sem():
     assert r40.sem == 0.0 and r40.r1 is None and r40.r1_reason_code == "ZERO_VARIANCE" and r40.independence_warning is False
 
 
-def test_r1_is_null_below_30_readings():
-    r = sem(walk(29))
+def test_r1_is_null_below_10_readings():
+    r = sem(walk(9))
     assert r.r1 is None and r.r1_reason_code == "N_TOO_SMALL" and r.independence_warning is False
 
 
@@ -83,9 +83,9 @@ def test_independent_data_does_not_warn():
     assert abs(r.r1) < 0.5 and r.independence_warning is False and r.r1_reason_code is None
 
 
-def test_threshold_is_exactly_30_readings():
-    assert sem(walk(30)).r1 is not None and sem(walk(30)).independence_warning is True
-    assert sem(walk(29)).r1 is None
+def test_threshold_is_exactly_10_readings():
+    assert sem(walk(10)).r1 is not None
+    assert sem(walk(9)).r1 is None
 
 
 def test_r1_formula_matches_the_stated_definition():
@@ -100,10 +100,10 @@ def test_route_sample_a(monkeypatch):
     r = get(monkeypatch, SAMPLE_A)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert d["n"] == 10 and d["r1"] is None and d["r1_reason_code"] == "N_TOO_SMALL" and d["independence_warning"] is False
+    assert d["n"] == 10 and abs(d["r1"] - (-0.5889)) < 1e-3 and d["r1_reason_code"] is None and d["independence_warning"] is False   # negative r1 below n = 30 does not warn
     assert_close(d["s"], math.sqrt(2.5), TOL)
     assert_close(d["sem"], 0.5, TOL)
-    assert set(d) == {"n", "s", "sem", "r1", "r1_reason_code", "independence_warning"}
+    assert set(d) == {"n", "s", "sem", "r1", "r1_reason_code", "independence_warning", "hint"}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
 
 

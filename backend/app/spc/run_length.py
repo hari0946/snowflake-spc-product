@@ -9,35 +9,45 @@ import numpy as np
 from scipy import sparse, stats
 from scipy.sparse.linalg import spsolve
 
+from app.errors import BadArgument, InvalidInterval
+from app.spc import constants as _constants
+
 ALPHA_3SIGMA_ROUNDED = 0.0027
 
 
 def _L(L: float) -> float:
-    if isinstance(L, bool) or not (math.isfinite(L) and L > 0):
-        raise ValueError("L must be above 0")
+    if isinstance(L, bool) or not isinstance(L, (int, float)) or not (math.isfinite(L) and L > 0):
+        raise BadArgument("L must be a finite number above 0")
     return float(L)
 
 
 # ------------------------------------------------------------------ 93 ARL0
 
-def average_run_length_in_control(L: float = 3.0, alpha: float | None = None) -> dict:
+def average_run_length_in_control(L: float = 3.0, alpha: float | None = None, sides: int = 2) -> dict:
     """Independent points signalling with probability alpha (default 2 Phi(-L)): ARL0 = 1/alpha, SDRL = sqrt(1 - alpha)/alpha, median run length
-    ln(0.5)/ln(1 - alpha). L <= 0 -> ValueError. alpha given directly must be in (0, 1)."""
+    ln(0.5)/ln(1 - alpha). sides = 1 gives a one-sided chart (alpha = Phi(-L), ARL0 about twice as long). L <= 0 -> ValueError. alpha given directly must be in (0, 1)."""
+    if sides not in (1, 2):
+        raise BadArgument("sides must be 1 (one-sided chart) or 2")
     if alpha is None:
         L = _L(L)
-        alpha = float(2 * stats.norm.sf(L))
-    elif not 0 < alpha < 1:
-        raise ValueError("alpha must be in (0, 1)")
+        alpha = float(sides * stats.norm.sf(L))
+    elif not (isinstance(alpha, (int, float)) and math.isfinite(alpha) and 0 <= alpha < 1):
+        raise BadArgument("alpha must be in [0, 1)")
+    if alpha == 0:                                   # no false alarms at all: the ARL is infinite, reported as null with a reason, never Infinity
+        return {"false_alarm_prob_per_point": 0.0, "arl": None, "sdrl": None, "median_run_length": None, "method": "closed_form",
+                "reason_code": "ALPHA_ZERO_ARL_INFINITE"}
     return {"false_alarm_prob_per_point": alpha, "arl": 1 / alpha, "sdrl": math.sqrt(1 - alpha) / alpha,
-            "median_run_length": math.log(0.5) / math.log(1 - alpha), "method": "closed_form"}
+            "median_run_length": math.log(0.5) / math.log(1 - alpha), "method": "closed_form", "reason_code": None}
 
 
 # ------------------------------------------------------------------ 94 / 95 ARL1 and X-bar power
 
 def xbar_power(delta: float, n: int = 1, L: float = 3.0) -> float:
     """P(one subgroup signals) = 1 - [Phi(L - |d| sqrt(n)) - Phi(-L - |d| sqrt(n))] (two-sided; delta in sigmas of individual readings)."""
-    if isinstance(n, bool) or int(n) != n or n < 1:
-        raise ValueError("n must be an integer >= 1")
+    if isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n) or int(n) != n or n < 1:
+        raise BadArgument("n must be an integer >= 1")
+    if isinstance(delta, bool) or not isinstance(delta, (int, float)) or not math.isfinite(delta):
+        raise BadArgument("the shift must be a finite number")
     L = _L(L)
     s = abs(delta) * math.sqrt(n)
     # complementary form keeps the far tail exact: 1 - Phi(L - s) + Phi(-L - s)
@@ -48,7 +58,10 @@ def average_run_length_after_a_shift(delta: float, n: int = 1, L: float = 3.0, m
     """ARL1 = 1/(1 - beta), SDRL = sqrt(beta)/(1 - beta), detection within m points 1 - beta^m. delta = 0 returns the in-control values."""
     p = xbar_power(delta, n, L)
     beta = 1 - p
-    return {"shift": delta, "n": n, "detect_prob_per_point": p, "arl": 1 / p, "sdrl": math.sqrt(beta) / p,
+    if p <= 0:                                        # a limit so wide that nothing signals: the ARL is infinite -> null with a reason
+        return {"shift": delta, "n": n, "detect_prob_per_point": 0.0, "arl": None, "sdrl": None, "median_run_length": None,
+                "detect_within": {int(m): 0.0 for m in m_values}, "method": "closed_form", "reason_code": "NO_SIGNAL_PROBABILITY_ARL_INFINITE"}
+    return {"shift": delta, "n": n, "detect_prob_per_point": p, "arl": 1 / p, "sdrl": math.sqrt(beta) / p, "reason_code": None,
             "median_run_length": math.log(0.5) / math.log(beta) if 0 < beta < 1 else 1.0,
             "detect_within": {int(m): float(1 - beta ** m) for m in m_values}, "method": "closed_form"}
 
@@ -57,22 +70,32 @@ def chance_an_x_bar_chart_detects_a_shift(n: int, delta: float, L: float = 3.0, 
     """Power (one subgroup), ARL1 and the power curve over delta in [0, curve_max]. delta < 0 uses |delta|; delta = 0 gives alpha (0.0027), not 0."""
     p = xbar_power(delta, n, L)
     ds = np.linspace(0.0, curve_max, curve_points)
-    return {"n": n, "delta": abs(delta), "power": p, "arl1": 1 / p, "curve": [{"delta": float(d), "power": xbar_power(d, n, L)} for d in ds]}
+    return {"n": n, "delta": abs(delta), "power": p, "arl1": None if p <= 0 else 1 / p, "curve": [{"delta": float(d), "power": xbar_power(d, n, L)} for d in ds]}
 
 
 # ------------------------------------------------------------------ 96 ATS
 
-def average_time_to_signal(arl: float, interval_seconds: float, rate_per_hour: float | None = None, fraction_nonconforming: float | None = None) -> dict:
+def average_time_to_signal(arl: float, interval_seconds: float, rate_per_hour: float | None = None, fraction_nonconforming: float | None = None,
+                             operating_fraction: float | None = None) -> dict:
     """ATS = ARL h; with the shift at a random moment inside an interval the delay is (ARL - 0.5) h. units_at_risk = ATS x rate (x fraction
     nonconforming for nonconforming_at_risk). interval <= 0 -> ValueError (422 at the route)."""
-    if not interval_seconds > 0:
-        raise ValueError("the sampling interval must be above 0")
+    if interval_seconds is None or isinstance(interval_seconds, bool) or not (isinstance(interval_seconds, (int, float)) and math.isfinite(interval_seconds) and interval_seconds > 0):
+        raise InvalidInterval("the sampling interval is missing, zero or negative: the average time to signal cannot be formed")
+    flag = "DIM_SHIFT_CALENDAR_MISSING_CLOCK_TIME_USED" if operating_fraction is None else None
+    if arl is None or not (isinstance(arl, (int, float)) and math.isfinite(arl)):
+        return {"ats_seconds": None, "ats_mid_interval_seconds": None, "ats_human": None, "interval_seconds": interval_seconds, "units_at_risk": None,
+                "nonconforming_at_risk": None, "ats_clock_seconds": None, "reason_code": "ARL_UNDEFINED_OR_INFINITE", "time_basis": "clock", "calendar_flag": flag}
     if not arl > 0:
-        raise ValueError("arl must be above 0")
+        raise BadArgument("arl must be above 0")
     ats = arl * interval_seconds
     mid = max(0.0, arl - 0.5) * interval_seconds
     out = {"ats_seconds": ats, "ats_mid_interval_seconds": mid, "ats_human": human_duration(ats), "interval_seconds": interval_seconds,
-           "units_at_risk": None, "nonconforming_at_risk": None}
+           "units_at_risk": None, "nonconforming_at_risk": None, "ats_clock_seconds": None, "reason_code": None,
+           "time_basis": "clock" if operating_fraction is None else "operating", "calendar_flag": flag}
+    if operating_fraction is not None:                      # share of the clock the process runs; the interval is counted in operating time
+        if not 0 < operating_fraction <= 1:
+            raise ValueError("operating_fraction must be in (0, 1]")
+        out["ats_clock_seconds"] = ats / operating_fraction        # elapsed time including planned downtime; ats_seconds excludes it
     if rate_per_hour is not None:
         out["units_at_risk"] = ats / 3600.0 * rate_per_hour
         if fraction_nonconforming is not None:
@@ -96,12 +119,14 @@ def sample_size_to_detect_a_shift(delta: float, power: float = 0.5, L: float = 3
     """Smallest n with single-subgroup power >= target: n = ceil(((L + z_power)/delta)^2), then verified (and increased) against the exact power.
     within_m > 1 targets detection within m subgroups: 1 - beta^m >= power. delta = 0, power outside [0.0027, 1) or within_m < 1 -> ValueError."""
     L = _L(L)
+    if isinstance(delta, bool) or not isinstance(delta, (int, float)) or not math.isfinite(delta):
+        raise BadArgument("delta must be a finite number")
     if delta == 0:
-        raise ValueError("delta must be non-zero")
-    if not 0.0027 <= power < 1:
-        raise ValueError("power must be at least 0.0027 and below 1")
-    if within_m < 1:
-        raise ValueError("within_m must be at least 1")
+        raise BadArgument("delta must be non-zero")
+    if not (isinstance(power, (int, float)) and math.isfinite(power) and 0.0027 <= power < 1):
+        raise BadArgument("power must be at least 0.0027 and below 1")
+    if isinstance(within_m, bool) or int(within_m) != within_m or within_m < 1:
+        raise BadArgument("within_m must be a whole number of at least 1")
     d = abs(delta)
     p1 = 1 - (1 - power) ** (1 / within_m)
     n = max(1, math.ceil(((L + stats.norm.ppf(p1)) / d) ** 2 - 1e-12))
@@ -180,9 +205,9 @@ def _indicator(zone: int, t: float, side: int) -> bool:
 def _spec(rules: list[str]):
     bad = [r for r in rules if r not in RULES]
     if bad:
-        raise ValueError(f"unsupported rule(s) {bad}; supported: {sorted(RULES)}")
+        raise BadArgument(f"unsupported rule(s) {bad}; supported: {sorted(RULES)}")
     if not rules:
-        raise ValueError("give at least one rule")
+        raise BadArgument("give at least one rule")
     return [(r, *RULES[r]) for r in dict.fromkeys(rules)]
 
 
@@ -196,8 +221,13 @@ def _canon(zone: int, lag: int, specs) -> int:
     return zone
 
 
-@functools.lru_cache(maxsize=64)
 def _combined(rules_key: tuple, shift: float):
+    """Cached by rule set, shift and constants version (a new constants version never serves an old result)."""
+    return _combined_cached(rules_key, shift, _constants.CONSTANTS_VERSION)
+
+
+@functools.lru_cache(maxsize=64)
+def _combined_cached(rules_key: tuple, shift: float, constants_version):
     specs = _spec(list(rules_key))
     M = max(m for (_, _, m, _) in specs)
     p = stats.norm.cdf(_ZONE_HI - shift) - stats.norm.cdf(_ZONE_LO - shift)
@@ -249,8 +279,15 @@ def combined_false_alarm_rate_of_several_rules(rules: list[str], shift: float = 
             "false_alarms_per_1000_points": 1000.0 / arl if shift == 0 else None, "vs_rule1_only": base / arl}
 
 
-def simulate_arl(rules: list[str], shift: float = 0.0, n_runs: int = 200000, seed: int = 12345, max_steps: int = 20000) -> dict:
-    """Monte-Carlo run lengths (vectorised over runs, fixed seed) for the same rules; returns the mean and its standard error."""
+MAX_SIM_RUNS = 1_000_000
+SIM_SEED = 12345
+
+
+def simulate_arl(rules: list[str], shift: float = 0.0, n_runs: int = 200000, seed: int = SIM_SEED, max_steps: int = 20000) -> dict:
+    """Monte-Carlo run lengths (vectorised over runs, fixed seed) for the same rules; returns the mean and its standard error. n_runs is capped at
+    MAX_SIM_RUNS (BadArgument above)."""
+    if isinstance(n_runs, bool) or int(n_runs) != n_runs or not 2 <= n_runs <= MAX_SIM_RUNS:
+        raise BadArgument(f"n_runs must be a whole number between 2 and {MAX_SIM_RUNS}")
     specs = _spec(rules)
     M = max(m for (_, _, m, _) in specs)
     rng = np.random.default_rng(seed)

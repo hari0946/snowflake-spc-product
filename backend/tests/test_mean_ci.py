@@ -105,8 +105,8 @@ def test_autocorrelated_data_sets_the_warning_without_widening():
 
 def test_no_warning_for_independent_or_small_samples():
     assert ci(np.random.default_rng(11).normal(size=60)).independence_warning is False
-    assert ci(walk(29)).independence_warning is False            # the check only starts at 30 readings
-    assert ci(SAMPLE_A).independence_warning is False
+    assert ci(walk(9)).independence_warning is False             # the check only starts at 10 readings
+    assert ci(SAMPLE_A).independence_warning is False            # r1 < 0 below n = 30 does not warn
 
 
 # ---- route ----
@@ -123,7 +123,7 @@ def test_route_sample_a_default_confidence(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"n", "df", "mean", "s", "t_crit", "half_width", "lower", "upper", "target", "target_inside",
-                      "independence_warning"}
+                      "independence_warning", "note", "reason_code"}
     assert (d["n"], d["df"], d["target"], d["target_inside"], d["independence_warning"]) == (10, 9, None, None, False)
     assert_close(d["lower"], 12.3689, TOL)
     assert_close(d["upper"], 14.6311, TOL)

@@ -66,7 +66,7 @@ def test_capability_edges(monkeypatch):
     d = check(get("/capability"), M.CapabilityOut)
     assert "ZERO_VARIANCE" in d["reason_codes"] and d["cp"] is None and d["pp"] is None and d["cpk"] is None
     setup(monkeypatch, USL=7.0)
-    assert get("/capability").status_code == 400                                  # USL below LSL
+    assert get("/capability").status_code == 409                                  # USL below LSL: INVALID_SPEC_LIMITS
     setup(monkeypatch, TARGET=30.0)
     assert get("/capability").status_code == 400                                  # target outside the specification
     setup(monkeypatch, X + 20)
@@ -85,7 +85,7 @@ def test_capability_transform_and_nonnormal(monkeypatch):
     b = check(_post("/transform/box-cox/fit"), M.BoxCoxOut)
     assert b["lambda_hat"] == pytest.approx(0.0, abs=1.0) and b["lsl_t"] < b["usl_t"]
     setup(monkeypatch, list(X) + [0.0], LSL=3.0)
-    assert _post("/transform/box-cox/fit").status_code == 409
+    assert _post("/transform/box-cox/fit").status_code == 422
     j = check(_post("/transform/johnson/fit"), M.JohnsonOut)
     assert j["family"] in ("SU", "SL", "SB")
 

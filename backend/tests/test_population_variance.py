@@ -82,14 +82,14 @@ def test_route_sample_a(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert d == {"n": 10, "variance_pop": 2.25, "stddev_pop": 1.5, "variance_sample": 2.5,
-                 "variance_sample_reason_code": None}
+                 "variance_sample_reason_code": None, "basis": "population", "hint": None}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
 
 
 def test_route_single_value(monkeypatch):
     d = get(monkeypatch, [42.0]).json()["data"]
     assert d == {"n": 1, "variance_pop": 0.0, "stddev_pop": 0.0, "variance_sample": None,
-                 "variance_sample_reason_code": "N_TOO_SMALL"}
+                 "variance_sample_reason_code": "N_TOO_SMALL", "basis": "population", "hint": "single reading"}
 
 
 def test_route_identical_and_no_readings(monkeypatch):

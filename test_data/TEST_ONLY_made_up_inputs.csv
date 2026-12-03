@@ -1,0 +1,632 @@
+﻿CARD,FIELD,VALUE
+Specification limits,parameter,TEST_X
+Specification limits,lsl,45
+Specification limits,usl,55
+Specification limits,target,50
+Specification limits,resolution,0.1
+Average run length in control,chart_family,xbar
+Average run length in control,n,5
+Average run length after a shift,chart_family,xbar
+Average run length after a shift,n,5
+Average run length after a shift,shift,1
+Chance an X-bar chart detects a shift,n,5
+Chance an X-bar chart detects a shift,shift_sigma,1
+Average time to signal,arl,10
+Average time to signal,interval,3600
+Sample size to detect a shift,shift_sigma,1
+Sample size to detect a shift,power,0.9
+Combined false-alarm rate of several rules,rules,"WE1, WE2"
+"AOQ, AOQL, ATI",lot_size,1000
+"AOQ, AOQL, ATI",n,50
+"AOQ, AOQL, ATI",c,1
+"AOQ, AOQL, ATI",p,0.02
+Variables sampling plan,p1,0.01
+Variables sampling plan,alpha,0.05
+Variables sampling plan,p2,0.08
+Variables sampling plan,beta,0.1
+Sequential sampling (SPRT),p0,0.01
+Sequential sampling (SPRT),p1,0.08
+Sequential sampling (SPRT),alpha,0.05
+Sequential sampling (SPRT),beta,0.1
+Weibull reliability,failures,"12, 25, 31, 47, 52, 66, 71, 90, 104, 130"
+OEE,planned_min,480
+OEE,run_min,420
+OEE,total_count,800
+OEE,good_count,780
+OEE,ideal_cycle_min,0.5
+Cost of poor quality,period,2026-01
+Cost of poor quality,internal_failure,100
+Cost of poor quality,external_failure,50
+Response surface model,x,"-1,-1"
+Response surface model,x,"1,-1"
+Response surface model,x,"-1,1"
+Response surface model,x,"1,1"
+Response surface model,x,"0,0"
+Response surface model,x,"0,0"
+Response surface model,x,"0,0"
+Response surface model,x,"-1.414,0"
+Response surface model,x,"1.414,0"
+Response surface model,x,"0,-1.414"
+Response surface model,x,"0,1.414"
+Response surface model,y,"76.5,78,77,79.5,79.9,80.3,80,75.6,78.4,77,78.5"
+Taguchi signal-to-noise ratio,type,larger
+Taguchi signal-to-noise ratio,levels,1
+Taguchi signal-to-noise ratio,levels,-1
+Taguchi signal-to-noise ratio,responses,"10,11"
+Taguchi signal-to-noise ratio,responses,"12,13"
+Taguchi loss function,y,10.5
+Taguchi loss function,target,10
+Taguchi loss function,limit,11
+Taguchi loss function,cost_at_limit,5
+Measurement uncertainty,sources,"ruler, B, 0.01, rectangular"
+Power and sample size,sigma,1
+Power and sample size,delta,0.5
+One-sample t-test,param_id,TEST_X
+One-sample t-test,from,2026-01-03 08:00:00
+One-sample t-test,to,2026-01-03 10:59:00
+One-sample t-test,mu0,50
+Two-sample t-test (pooled),param_id,TEST_X
+Two-sample t-test (pooled),a_from,2026-01-03 08:00:00
+Two-sample t-test (pooled),a_to,2026-01-03 08:59:00
+Two-sample t-test (pooled),b_from,2026-01-03 10:00:00
+Two-sample t-test (pooled),b_to,2026-01-03 10:59:00
+Welch t-test,param_id,TEST_X
+Welch t-test,a_from,2026-01-03 08:00:00
+Welch t-test,a_to,2026-01-03 08:59:00
+Welch t-test,b_from,2026-01-03 10:00:00
+Welch t-test,b_to,2026-01-03 10:59:00
+Paired t-test,param_id,TEST_X
+Paired t-test,a_from,2026-01-03 08:00:00
+Paired t-test,a_to,2026-01-03 08:59:00
+Paired t-test,b_from,2026-01-03 10:00:00
+Paired t-test,b_to,2026-01-03 10:59:00
+F-test for two variances,param_id,TEST_X
+F-test for two variances,a_from,2026-01-03 08:00:00
+F-test for two variances,a_to,2026-01-03 08:59:00
+F-test for two variances,b_from,2026-01-03 10:00:00
+F-test for two variances,b_to,2026-01-03 10:59:00
+Mann–Whitney,param_id,TEST_X
+Mann–Whitney,a_from,2026-01-03 08:00:00
+Mann–Whitney,a_to,2026-01-03 08:59:00
+Mann–Whitney,b_from,2026-01-03 10:00:00
+Mann–Whitney,b_to,2026-01-03 10:59:00
+Levene's test,param_id,TEST_X
+Levene's test,from,2026-01-03 08:00:00
+Levene's test,to,2026-01-03 10:59:00
+Levene's test,group_by,product
+Bartlett's test,param_id,TEST_X
+Bartlett's test,from,2026-01-03 08:00:00
+Bartlett's test,to,2026-01-03 10:59:00
+Bartlett's test,group_by,product
+One-way ANOVA,param_id,TEST_X
+One-way ANOVA,from,2026-01-03 08:00:00
+One-way ANOVA,to,2026-01-03 10:59:00
+One-way ANOVA,group_by,product
+Tukey comparison,param_id,TEST_X
+Tukey comparison,from,2026-01-03 08:00:00
+Tukey comparison,to,2026-01-04 12:59:00
+Tukey comparison,group_by,product
+Kruskal–Wallis,param_id,TEST_X
+Kruskal–Wallis,from,2026-01-03 08:00:00
+Kruskal–Wallis,to,2026-01-03 10:59:00
+Kruskal–Wallis,group_by,product
+Tests for proportions,d1,12
+Tests for proportions,n1,200
+Tests for proportions,d2,25
+Tests for proportions,n2,210
+Chi-square test of independence,table,"30,10"
+Chi-square test of independence,table,"15,25"
+Pearson correlation,param_x,TEST_X
+Pearson correlation,param_y,TEST_Y
+Pearson correlation,from,2026-01-03 08:00:00
+Pearson correlation,to,2026-01-03 10:59:00
+Spearman correlation,param_x,TEST_X
+Spearman correlation,param_y,TEST_Y
+Spearman correlation,from,2026-01-03 08:00:00
+Spearman correlation,to,2026-01-03 10:59:00
+Simple regression,param_x,TEST_X
+Simple regression,param_y,TEST_Y
+Simple regression,from,2026-01-03 08:00:00
+Simple regression,to,2026-01-03 10:59:00
+Durbin–Watson,param_x,TEST_X
+Durbin–Watson,param_y,TEST_Y
+Durbin–Watson,from,2026-01-03 08:00:00
+Durbin–Watson,to,2026-01-03 10:59:00
+Multiple regression,param_y,TEST_Y
+Multiple regression,params_x,TEST_X
+Multiple regression,from,2026-01-03 08:00:00
+Multiple regression,to,2026-01-03 10:59:00
+Variance components,param_id,TEST_X
+Variance components,from,2026-01-03 08:00:00
+Variance components,to,2026-01-04 12:59:00
+Variance components,nesting,day
+Kolmogorov–Smirnov,param_id,TEST_X
+Kolmogorov–Smirnov,from,2026-01-03 08:00:00
+Kolmogorov–Smirnov,to,2026-01-03 10:59:00
+Kolmogorov–Smirnov,distribution,normal
+Kolmogorov–Smirnov,params,"50, 1"
+Chi-square goodness of fit,observed,"18,22,20"
+Chi-square goodness of fit,expected,"20,20,20"
+Mahalanobis distance,param_ids,TEST_X;TEST_Y
+Mahalanobis distance,from,2026-01-03 08:00:00
+Mahalanobis distance,to,2026-01-03 10:59:00
+Multivariate capability (MCp),param_ids,TEST_X;TEST_Y
+Multivariate capability (MCp),from,2026-01-03 08:00:00
+Multivariate capability (MCp),to,2026-01-03 10:59:00
+Multivariate capability (MCp),limits,"TEST_X, 45, 56"
+Multivariate capability (MCp),limits,"TEST_Y, 36, 46"
+"DPU, DPO, DPMO",param_id,TEST_X
+"DPU, DPO, DPMO",from,2026-01-03 08:00:00
+"DPU, DPO, DPMO",to,2026-01-03 10:59:00
+"DPU, DPO, DPMO",counts,"100, 3, 4, 4"
+"DPU, DPO, DPMO",counts,"100, 4, 5, 4"
+"DPU, DPO, DPMO",counts,"100, 5, 6, 4"
+"DPU, DPO, DPMO",counts,"100, 6, 7, 4"
+"DPU, DPO, DPMO",counts,"100, 3, 8, 4"
+"DPU, DPO, DPMO",counts,"100, 4, 4, 4"
+"DPU, DPO, DPMO",counts,"100, 5, 5, 4"
+"DPU, DPO, DPMO",counts,"100, 6, 6, 4"
+"DPU, DPO, DPMO",counts,"100, 3, 7, 4"
+"DPU, DPO, DPMO",counts,"100, 4, 8, 4"
+"DPU, DPO, DPMO",counts,"100, 5, 4, 4"
+"DPU, DPO, DPMO",counts,"100, 6, 5, 4"
+Capability for count data,param_id,TEST_X
+Capability for count data,from,2026-01-03 08:00:00
+Capability for count data,to,2026-01-03 10:59:00
+Capability for count data,model,binomial
+Capability for count data,counts,"100, 3, 4, 4"
+Capability for count data,counts,"100, 4, 5, 4"
+Capability for count data,counts,"100, 5, 6, 4"
+Capability for count data,counts,"100, 6, 7, 4"
+Capability for count data,counts,"100, 3, 8, 4"
+Capability for count data,counts,"100, 4, 4, 4"
+Capability for count data,counts,"100, 5, 5, 4"
+Capability for count data,counts,"100, 6, 6, 4"
+Capability for count data,counts,"100, 3, 7, 4"
+Capability for count data,counts,"100, 4, 8, 4"
+Capability for count data,counts,"100, 5, 4, 4"
+Capability for count data,counts,"100, 6, 5, 4"
+MTBF and availability,machine,ORDYN_FORMS
+MTBF and availability,from,2026-01-03 08:00:00
+MTBF and availability,to,2026-01-03 10:59:00
+MTBF and availability,stops,"BREAKDOWN, 2026-01-03 08:20, 2026-01-03 08:30"
+MTBF and availability,stops,"BREAKDOWN, 2026-01-03 09:40, 2026-01-03 09:45"
+MTBF and availability,stops,"PLANNED_STOP, 2026-01-03 09:00, 2026-01-03 09:15"
+"First-pass yield, rolled throughput yield",steps,"1000, 970"
+"First-pass yield, rolled throughput yield",steps,"970, 941"
+"First-pass yield, rolled throughput yield",steps,"941, 922"
+Dixon's Q test,param_id,TEST_X
+Dixon's Q test,from,2026-01-03 08:00:00
+Dixon's Q test,to,2026-01-03 08:19:00
+Factorial effects,levels,"-1,-1"
+Factorial effects,levels,"1,-1"
+Factorial effects,levels,"-1,1"
+Factorial effects,levels,"1,1"
+Factorial effects,responses,"10,11"
+Factorial effects,responses,"14,15"
+Factorial effects,responses,"11,12"
+Factorial effects,responses,"18,19"
+Gauge R&R (ANOVA method),param_id,TEST_X
+Gauge R&R (ANOVA method),readings,"1, A, 1, 10.3190"
+Gauge R&R (ANOVA method),readings,"1, A, 2, 10.2910"
+Gauge R&R (ANOVA method),readings,"1, B, 1, 10.3136"
+Gauge R&R (ANOVA method),readings,"1, B, 2, 10.3068"
+Gauge R&R (ANOVA method),readings,"1, C, 1, 10.3265"
+Gauge R&R (ANOVA method),readings,"1, C, 2, 10.3727"
+Gauge R&R (ANOVA method),readings,"2, A, 1, 10.5975"
+Gauge R&R (ANOVA method),readings,"2, A, 2, 10.5572"
+Gauge R&R (ANOVA method),readings,"2, B, 1, 10.6308"
+Gauge R&R (ANOVA method),readings,"2, B, 2, 10.6653"
+Gauge R&R (ANOVA method),readings,"2, C, 1, 10.6906"
+Gauge R&R (ANOVA method),readings,"2, C, 2, 10.6099"
+Gauge R&R (ANOVA method),readings,"3, A, 1, 10.9232"
+Gauge R&R (ANOVA method),readings,"3, A, 2, 10.8991"
+Gauge R&R (ANOVA method),readings,"3, B, 1, 10.9459"
+Gauge R&R (ANOVA method),readings,"3, B, 2, 10.8923"
+Gauge R&R (ANOVA method),readings,"3, C, 1, 10.9443"
+Gauge R&R (ANOVA method),readings,"3, C, 2, 10.8908"
+Gauge R&R (ANOVA method),readings,"4, A, 1, 11.2660"
+Gauge R&R (ANOVA method),readings,"4, A, 2, 11.2253"
+Gauge R&R (ANOVA method),readings,"4, B, 1, 11.2063"
+Gauge R&R (ANOVA method),readings,"4, B, 2, 11.1766"
+Gauge R&R (ANOVA method),readings,"4, C, 1, 11.2478"
+Gauge R&R (ANOVA method),readings,"4, C, 2, 11.2542"
+Gauge R&R (ANOVA method),readings,"5, A, 1, 11.4922"
+Gauge R&R (ANOVA method),readings,"5, A, 2, 11.5190"
+Gauge R&R (ANOVA method),readings,"5, B, 1, 11.5314"
+Gauge R&R (ANOVA method),readings,"5, B, 2, 11.4897"
+Gauge R&R (ANOVA method),readings,"5, C, 1, 11.5268"
+Gauge R&R (ANOVA method),readings,"5, C, 2, 11.5214"
+Gauge R&R (ANOVA method),readings,"6, A, 1, 11.8174"
+Gauge R&R (ANOVA method),readings,"6, A, 2, 11.7545"
+Gauge R&R (ANOVA method),readings,"6, B, 1, 11.8347"
+Gauge R&R (ANOVA method),readings,"6, B, 2, 11.8218"
+Gauge R&R (ANOVA method),readings,"6, C, 1, 11.8536"
+Gauge R&R (ANOVA method),readings,"6, C, 2, 11.8532"
+Gauge R&R (ANOVA method),readings,"7, A, 1, 12.1451"
+Gauge R&R (ANOVA method),readings,"7, A, 2, 12.0977"
+Gauge R&R (ANOVA method),readings,"7, B, 1, 12.1072"
+Gauge R&R (ANOVA method),readings,"7, B, 2, 12.0786"
+Gauge R&R (ANOVA method),readings,"7, C, 1, 12.1046"
+Gauge R&R (ANOVA method),readings,"7, C, 2, 12.1241"
+Gauge R&R (ANOVA method),readings,"8, A, 1, 12.4188"
+Gauge R&R (ANOVA method),readings,"8, A, 2, 12.3801"
+Gauge R&R (ANOVA method),readings,"8, B, 1, 12.3897"
+Gauge R&R (ANOVA method),readings,"8, B, 2, 12.4110"
+Gauge R&R (ANOVA method),readings,"8, C, 1, 12.4234"
+Gauge R&R (ANOVA method),readings,"8, C, 2, 12.4911"
+Gauge R&R (ANOVA method),readings,"9, A, 1, 12.6902"
+Gauge R&R (ANOVA method),readings,"9, A, 2, 12.6974"
+Gauge R&R (ANOVA method),readings,"9, B, 1, 12.7595"
+Gauge R&R (ANOVA method),readings,"9, B, 2, 12.7370"
+Gauge R&R (ANOVA method),readings,"9, C, 1, 12.7487"
+Gauge R&R (ANOVA method),readings,"9, C, 2, 12.7417"
+Gauge R&R (ANOVA method),readings,"10, A, 1, 12.9331"
+Gauge R&R (ANOVA method),readings,"10, A, 2, 12.9855"
+Gauge R&R (ANOVA method),readings,"10, B, 1, 12.9924"
+Gauge R&R (ANOVA method),readings,"10, B, 2, 13.0295"
+Gauge R&R (ANOVA method),readings,"10, C, 1, 13.0499"
+Gauge R&R (ANOVA method),readings,"10, C, 2, 13.0608"
+Gauge R&R (ANOVA method),lsl,8
+Gauge R&R (ANOVA method),usl,16
+Gauge R&R (average and range method),param_id,TEST_X
+Gauge R&R (average and range method),readings,"1, A, 1, 10.3190"
+Gauge R&R (average and range method),readings,"1, A, 2, 10.2910"
+Gauge R&R (average and range method),readings,"1, B, 1, 10.3136"
+Gauge R&R (average and range method),readings,"1, B, 2, 10.3068"
+Gauge R&R (average and range method),readings,"1, C, 1, 10.3265"
+Gauge R&R (average and range method),readings,"1, C, 2, 10.3727"
+Gauge R&R (average and range method),readings,"2, A, 1, 10.5975"
+Gauge R&R (average and range method),readings,"2, A, 2, 10.5572"
+Gauge R&R (average and range method),readings,"2, B, 1, 10.6308"
+Gauge R&R (average and range method),readings,"2, B, 2, 10.6653"
+Gauge R&R (average and range method),readings,"2, C, 1, 10.6906"
+Gauge R&R (average and range method),readings,"2, C, 2, 10.6099"
+Gauge R&R (average and range method),readings,"3, A, 1, 10.9232"
+Gauge R&R (average and range method),readings,"3, A, 2, 10.8991"
+Gauge R&R (average and range method),readings,"3, B, 1, 10.9459"
+Gauge R&R (average and range method),readings,"3, B, 2, 10.8923"
+Gauge R&R (average and range method),readings,"3, C, 1, 10.9443"
+Gauge R&R (average and range method),readings,"3, C, 2, 10.8908"
+Gauge R&R (average and range method),readings,"4, A, 1, 11.2660"
+Gauge R&R (average and range method),readings,"4, A, 2, 11.2253"
+Gauge R&R (average and range method),readings,"4, B, 1, 11.2063"
+Gauge R&R (average and range method),readings,"4, B, 2, 11.1766"
+Gauge R&R (average and range method),readings,"4, C, 1, 11.2478"
+Gauge R&R (average and range method),readings,"4, C, 2, 11.2542"
+Gauge R&R (average and range method),readings,"5, A, 1, 11.4922"
+Gauge R&R (average and range method),readings,"5, A, 2, 11.5190"
+Gauge R&R (average and range method),readings,"5, B, 1, 11.5314"
+Gauge R&R (average and range method),readings,"5, B, 2, 11.4897"
+Gauge R&R (average and range method),readings,"5, C, 1, 11.5268"
+Gauge R&R (average and range method),readings,"5, C, 2, 11.5214"
+Gauge R&R (average and range method),readings,"6, A, 1, 11.8174"
+Gauge R&R (average and range method),readings,"6, A, 2, 11.7545"
+Gauge R&R (average and range method),readings,"6, B, 1, 11.8347"
+Gauge R&R (average and range method),readings,"6, B, 2, 11.8218"
+Gauge R&R (average and range method),readings,"6, C, 1, 11.8536"
+Gauge R&R (average and range method),readings,"6, C, 2, 11.8532"
+Gauge R&R (average and range method),readings,"7, A, 1, 12.1451"
+Gauge R&R (average and range method),readings,"7, A, 2, 12.0977"
+Gauge R&R (average and range method),readings,"7, B, 1, 12.1072"
+Gauge R&R (average and range method),readings,"7, B, 2, 12.0786"
+Gauge R&R (average and range method),readings,"7, C, 1, 12.1046"
+Gauge R&R (average and range method),readings,"7, C, 2, 12.1241"
+Gauge R&R (average and range method),readings,"8, A, 1, 12.4188"
+Gauge R&R (average and range method),readings,"8, A, 2, 12.3801"
+Gauge R&R (average and range method),readings,"8, B, 1, 12.3897"
+Gauge R&R (average and range method),readings,"8, B, 2, 12.4110"
+Gauge R&R (average and range method),readings,"8, C, 1, 12.4234"
+Gauge R&R (average and range method),readings,"8, C, 2, 12.4911"
+Gauge R&R (average and range method),readings,"9, A, 1, 12.6902"
+Gauge R&R (average and range method),readings,"9, A, 2, 12.6974"
+Gauge R&R (average and range method),readings,"9, B, 1, 12.7595"
+Gauge R&R (average and range method),readings,"9, B, 2, 12.7370"
+Gauge R&R (average and range method),readings,"9, C, 1, 12.7487"
+Gauge R&R (average and range method),readings,"9, C, 2, 12.7417"
+Gauge R&R (average and range method),readings,"10, A, 1, 12.9331"
+Gauge R&R (average and range method),readings,"10, A, 2, 12.9855"
+Gauge R&R (average and range method),readings,"10, B, 1, 12.9924"
+Gauge R&R (average and range method),readings,"10, B, 2, 13.0295"
+Gauge R&R (average and range method),readings,"10, C, 1, 13.0499"
+Gauge R&R (average and range method),readings,"10, C, 2, 13.0608"
+% of tolerance,param_id,TEST_X
+% of tolerance,readings,"1, A, 1, 10.3190"
+% of tolerance,readings,"1, A, 2, 10.2910"
+% of tolerance,readings,"1, B, 1, 10.3136"
+% of tolerance,readings,"1, B, 2, 10.3068"
+% of tolerance,readings,"1, C, 1, 10.3265"
+% of tolerance,readings,"1, C, 2, 10.3727"
+% of tolerance,readings,"2, A, 1, 10.5975"
+% of tolerance,readings,"2, A, 2, 10.5572"
+% of tolerance,readings,"2, B, 1, 10.6308"
+% of tolerance,readings,"2, B, 2, 10.6653"
+% of tolerance,readings,"2, C, 1, 10.6906"
+% of tolerance,readings,"2, C, 2, 10.6099"
+% of tolerance,readings,"3, A, 1, 10.9232"
+% of tolerance,readings,"3, A, 2, 10.8991"
+% of tolerance,readings,"3, B, 1, 10.9459"
+% of tolerance,readings,"3, B, 2, 10.8923"
+% of tolerance,readings,"3, C, 1, 10.9443"
+% of tolerance,readings,"3, C, 2, 10.8908"
+% of tolerance,readings,"4, A, 1, 11.2660"
+% of tolerance,readings,"4, A, 2, 11.2253"
+% of tolerance,readings,"4, B, 1, 11.2063"
+% of tolerance,readings,"4, B, 2, 11.1766"
+% of tolerance,readings,"4, C, 1, 11.2478"
+% of tolerance,readings,"4, C, 2, 11.2542"
+% of tolerance,readings,"5, A, 1, 11.4922"
+% of tolerance,readings,"5, A, 2, 11.5190"
+% of tolerance,readings,"5, B, 1, 11.5314"
+% of tolerance,readings,"5, B, 2, 11.4897"
+% of tolerance,readings,"5, C, 1, 11.5268"
+% of tolerance,readings,"5, C, 2, 11.5214"
+% of tolerance,readings,"6, A, 1, 11.8174"
+% of tolerance,readings,"6, A, 2, 11.7545"
+% of tolerance,readings,"6, B, 1, 11.8347"
+% of tolerance,readings,"6, B, 2, 11.8218"
+% of tolerance,readings,"6, C, 1, 11.8536"
+% of tolerance,readings,"6, C, 2, 11.8532"
+% of tolerance,readings,"7, A, 1, 12.1451"
+% of tolerance,readings,"7, A, 2, 12.0977"
+% of tolerance,readings,"7, B, 1, 12.1072"
+% of tolerance,readings,"7, B, 2, 12.0786"
+% of tolerance,readings,"7, C, 1, 12.1046"
+% of tolerance,readings,"7, C, 2, 12.1241"
+% of tolerance,readings,"8, A, 1, 12.4188"
+% of tolerance,readings,"8, A, 2, 12.3801"
+% of tolerance,readings,"8, B, 1, 12.3897"
+% of tolerance,readings,"8, B, 2, 12.4110"
+% of tolerance,readings,"8, C, 1, 12.4234"
+% of tolerance,readings,"8, C, 2, 12.4911"
+% of tolerance,readings,"9, A, 1, 12.6902"
+% of tolerance,readings,"9, A, 2, 12.6974"
+% of tolerance,readings,"9, B, 1, 12.7595"
+% of tolerance,readings,"9, B, 2, 12.7370"
+% of tolerance,readings,"9, C, 1, 12.7487"
+% of tolerance,readings,"9, C, 2, 12.7417"
+% of tolerance,readings,"10, A, 1, 12.9331"
+% of tolerance,readings,"10, A, 2, 12.9855"
+% of tolerance,readings,"10, B, 1, 12.9924"
+% of tolerance,readings,"10, B, 2, 13.0295"
+% of tolerance,readings,"10, C, 1, 13.0499"
+% of tolerance,readings,"10, C, 2, 13.0608"
+% of tolerance,lsl,8
+% of tolerance,usl,16
+Bias,param_id,TEST_X
+Bias,readings,"1, A, 1, 10.0310, 10"
+Bias,readings,"1, A, 2, 9.9985, 10"
+Bias,readings,"1, A, 3, 10.0096, 10"
+Bias,readings,"1, A, 4, 10.0324, 10"
+Bias,readings,"1, A, 5, 9.9994, 10"
+Bias,readings,"1, A, 6, 10.0233, 10"
+Bias,readings,"1, A, 7, 10.0175, 10"
+Bias,readings,"1, A, 8, 10.0231, 10"
+Bias,readings,"1, A, 9, 10.0148, 10"
+Bias,readings,"1, A, 10, 10.0338, 10"
+Bias,readings,"1, A, 11, 10.0390, 10"
+Bias,readings,"1, A, 12, 10.0070, 10"
+Bias,readings,"1, A, 13, 10.0236, 10"
+Bias,readings,"1, A, 14, 10.0558, 10"
+Bias,readings,"1, A, 15, 10.0034, 10"
+Bias,readings,"1, A, 16, 10.0379, 10"
+Bias,readings,"1, A, 17, 10.0451, 10"
+Bias,readings,"1, A, 18, 10.0538, 10"
+Bias,readings,"1, A, 19, 10.0175, 10"
+Bias,readings,"1, A, 20, 10.0302, 10"
+Bias,readings,"1, A, 21, 10.0426, 10"
+Bias,readings,"1, A, 22, 10.0524, 10"
+Bias,readings,"1, A, 23, 10.0052, 10"
+Bias,readings,"1, A, 24, 10.0229, 10"
+Bias,readings,"1, A, 25, 10.0425, 10"
+Linearity,param_id,TEST_X
+Linearity,readings,"1, A, 1, 2.0055, 2"
+Linearity,readings,"1, A, 2, 2.0314, 2"
+Linearity,readings,"1, A, 3, 1.9965, 2"
+Linearity,readings,"1, A, 4, 2.0017, 2"
+Linearity,readings,"1, A, 5, 2.0064, 2"
+Linearity,readings,"1, A, 6, 1.9927, 2"
+Linearity,readings,"1, A, 7, 2.0289, 2"
+Linearity,readings,"1, A, 8, 2.0189, 2"
+Linearity,readings,"1, A, 9, 1.9749, 2"
+Linearity,readings,"1, A, 10, 1.9810, 2"
+Linearity,readings,"1, A, 11, 2.0027, 2"
+Linearity,readings,"1, A, 12, 1.9776, 2"
+Linearity,readings,"2, A, 1, 4.0111, 4"
+Linearity,readings,"2, A, 2, 4.0044, 4"
+Linearity,readings,"2, A, 3, 4.0172, 4"
+Linearity,readings,"2, A, 4, 4.0012, 4"
+Linearity,readings,"2, A, 5, 4.0071, 4"
+Linearity,readings,"2, A, 6, 3.9734, 4"
+Linearity,readings,"2, A, 7, 4.0119, 4"
+Linearity,readings,"2, A, 8, 4.0341, 4"
+Linearity,readings,"2, A, 9, 4.0097, 4"
+Linearity,readings,"2, A, 10, 3.9661, 4"
+Linearity,readings,"2, A, 11, 3.9855, 4"
+Linearity,readings,"2, A, 12, 4.0394, 4"
+Linearity,readings,"3, A, 1, 6.0263, 6"
+Linearity,readings,"3, A, 2, 6.0307, 6"
+Linearity,readings,"3, A, 3, 6.0155, 6"
+Linearity,readings,"3, A, 4, 5.9941, 6"
+Linearity,readings,"3, A, 5, 5.9974, 6"
+Linearity,readings,"3, A, 6, 6.0121, 6"
+Linearity,readings,"3, A, 7, 6.0272, 6"
+Linearity,readings,"3, A, 8, 6.0529, 6"
+Linearity,readings,"3, A, 9, 6.0070, 6"
+Linearity,readings,"3, A, 10, 6.0487, 6"
+Linearity,readings,"3, A, 11, 6.0179, 6"
+Linearity,readings,"3, A, 12, 6.0250, 6"
+Linearity,readings,"4, A, 1, 8.0336, 8"
+Linearity,readings,"4, A, 2, 8.0378, 8"
+Linearity,readings,"4, A, 3, 8.0118, 8"
+Linearity,readings,"4, A, 4, 8.0304, 8"
+Linearity,readings,"4, A, 5, 8.0063, 8"
+Linearity,readings,"4, A, 6, 8.0381, 8"
+Linearity,readings,"4, A, 7, 8.0495, 8"
+Linearity,readings,"4, A, 8, 8.0217, 8"
+Linearity,readings,"4, A, 9, 8.0104, 8"
+Linearity,readings,"4, A, 10, 8.0259, 8"
+Linearity,readings,"4, A, 11, 8.0196, 8"
+Linearity,readings,"4, A, 12, 8.0677, 8"
+Linearity,readings,"5, A, 1, 10.0093, 10"
+Linearity,readings,"5, A, 2, 10.0611, 10"
+Linearity,readings,"5, A, 3, 10.0764, 10"
+Linearity,readings,"5, A, 4, 10.0257, 10"
+Linearity,readings,"5, A, 5, 10.0533, 10"
+Linearity,readings,"5, A, 6, 10.0399, 10"
+Linearity,readings,"5, A, 7, 10.0171, 10"
+Linearity,readings,"5, A, 8, 10.0733, 10"
+Linearity,readings,"5, A, 9, 10.0125, 10"
+Linearity,readings,"5, A, 10, 10.0443, 10"
+Linearity,readings,"5, A, 11, 10.0214, 10"
+Linearity,readings,"5, A, 12, 10.0237, 10"
+Linearity,process_variation,3
+Type 1 gauge study,param_id,TEST_X
+Type 1 gauge study,readings,"1, A, 1, 10.0310, 10"
+Type 1 gauge study,readings,"1, A, 2, 9.9985, 10"
+Type 1 gauge study,readings,"1, A, 3, 10.0096, 10"
+Type 1 gauge study,readings,"1, A, 4, 10.0324, 10"
+Type 1 gauge study,readings,"1, A, 5, 9.9994, 10"
+Type 1 gauge study,readings,"1, A, 6, 10.0233, 10"
+Type 1 gauge study,readings,"1, A, 7, 10.0175, 10"
+Type 1 gauge study,readings,"1, A, 8, 10.0231, 10"
+Type 1 gauge study,readings,"1, A, 9, 10.0148, 10"
+Type 1 gauge study,readings,"1, A, 10, 10.0338, 10"
+Type 1 gauge study,readings,"1, A, 11, 10.0390, 10"
+Type 1 gauge study,readings,"1, A, 12, 10.0070, 10"
+Type 1 gauge study,readings,"1, A, 13, 10.0236, 10"
+Type 1 gauge study,readings,"1, A, 14, 10.0558, 10"
+Type 1 gauge study,readings,"1, A, 15, 10.0034, 10"
+Type 1 gauge study,readings,"1, A, 16, 10.0379, 10"
+Type 1 gauge study,readings,"1, A, 17, 10.0451, 10"
+Type 1 gauge study,readings,"1, A, 18, 10.0538, 10"
+Type 1 gauge study,readings,"1, A, 19, 10.0175, 10"
+Type 1 gauge study,readings,"1, A, 20, 10.0302, 10"
+Type 1 gauge study,readings,"1, A, 21, 10.0426, 10"
+Type 1 gauge study,readings,"1, A, 22, 10.0524, 10"
+Type 1 gauge study,readings,"1, A, 23, 10.0052, 10"
+Type 1 gauge study,readings,"1, A, 24, 10.0229, 10"
+Type 1 gauge study,readings,"1, A, 25, 10.0425, 10"
+Type 1 gauge study,lsl,9.5
+Type 1 gauge study,usl,10.5
+Attribute agreement (kappa),param_id,TEST_X
+Attribute agreement (kappa),readings,"1, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"1, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"1, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"1, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"1, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"1, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"2, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"2, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"2, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"2, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"2, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"2, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"3, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"3, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"3, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"3, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"3, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"3, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"4, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"4, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"4, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"4, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"4, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"4, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"5, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"5, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"5, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"5, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"5, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"5, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"6, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"6, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"6, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"6, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"6, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"6, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"7, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"7, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"7, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"7, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"7, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"7, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"8, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"8, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"8, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"8, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"8, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"8, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"9, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"9, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"9, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"9, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"9, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"9, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"10, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"10, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"10, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"10, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"10, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"10, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"11, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"11, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"11, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"11, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"11, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"11, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"12, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"12, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"12, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"12, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"12, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"12, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"13, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"13, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"13, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"13, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"13, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"13, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"14, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"14, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"14, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"14, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"14, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"14, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"15, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"15, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"15, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"15, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"15, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"15, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"16, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"16, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"16, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"16, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"16, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"16, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"17, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"17, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"17, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"17, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"17, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"17, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"18, A, 1, 0, 0"
+Attribute agreement (kappa),readings,"18, A, 2, 0, 0"
+Attribute agreement (kappa),readings,"18, B, 1, 0, 0"
+Attribute agreement (kappa),readings,"18, B, 2, 0, 0"
+Attribute agreement (kappa),readings,"18, C, 1, 0, 0"
+Attribute agreement (kappa),readings,"18, C, 2, 0, 0"
+Attribute agreement (kappa),readings,"19, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"19, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"19, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"19, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"19, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"19, C, 2, 1, 1"
+Attribute agreement (kappa),readings,"20, A, 1, 1, 1"
+Attribute agreement (kappa),readings,"20, A, 2, 1, 1"
+Attribute agreement (kappa),readings,"20, B, 1, 1, 1"
+Attribute agreement (kappa),readings,"20, B, 2, 1, 1"
+Attribute agreement (kappa),readings,"20, C, 1, 1, 1"
+Attribute agreement (kappa),readings,"20, C, 2, 1, 1"

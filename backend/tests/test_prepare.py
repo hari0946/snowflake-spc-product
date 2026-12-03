@@ -111,6 +111,8 @@ def _patch(monkeypatch, rows_df, chart_df, excl_ids, max_rows=None):
 
     monkeypatch.setattr(repo, "fetch_measurements", meas)
     monkeypatch.setattr(repo, "select_exclusion_ids", excl)
+    async def corr(*a): return repo.FrameResult(pd.DataFrame(columns=["MEASUREMENT_ID", "NEW_VALUE"]), "q4")
+    monkeypatch.setattr(repo, "select_corrections", corr)
     return seen
 
 
@@ -119,7 +121,7 @@ def test_service_happy_path(monkeypatch):
     seen = _patch(monkeypatch, df, _chart(), [2])
     res = asyncio.run(measurements.load_measurements(CH, pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02")))
     assert seen["limit"] == 200_001
-    assert res.query_ids == ["q2", "q3"]
+    assert res.query_ids == ["q2", "q4", "q3"]
     assert (res.counts.n_fetched, res.counts.n_excluded, res.counts.n_used) == (5, 1, 4)
 
 

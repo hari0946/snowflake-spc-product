@@ -47,6 +47,11 @@ async def load_measurements(
     if len(rows.frame) > cfg.max_rows:
         raise WindowTooLarge(cfg.max_rows)
 
+    corr = await repo.select_corrections(param_id, t_from, t_to, machine_id, product_id)         # a corrected reading is read with its corrected value
+    qids.append(corr.query_id)
+    if len(corr.frame):
+        new = dict(zip(corr.frame["MEASUREMENT_ID"].astype("int64"), corr.frame["NEW_VALUE"].astype("float64")))
+        rows = repo.FrameResult(rows.frame.assign(VALUE=[new.get(int(i), v) for i, v in zip(rows.frame["MEASUREMENT_ID"], rows.frame["VALUE"])]), rows.query_id)
     if apply_exclusions:
         excl = await repo.select_exclusion_ids(param_id, t_from, t_to, machine_id, product_id)
         qids.append(excl.query_id)

@@ -68,10 +68,10 @@ def test_totals_keep_growing_until_a_reset_event_after_the_signal():
 def test_edges():
     with pytest.raises(ZeroVariance):
         tabular_cusum([1.0], T5[:1], 13.0, 0.0, 0.5, 5.0)
-    for k, h in ((-0.1, 5.0), (0.5, 0.0), (0.5, -1.0), (float("nan"), 5.0)):
+    for k, h in ((-0.1, 5.0), (0.0, 5.0), (0.5, 0.0), (0.5, -1.0), (float("nan"), 5.0)):
         with pytest.raises(ValueError):
             tabular_cusum([1.0], T5[:1], 13.0, 1.5, k, h)
-    assert tabular_cusum([13.0], T5[:1], 13.0, 1.5, 0.0, 5.0).c_plus == [0.0]               # k = 0 is allowed
+    assert tabular_cusum([13.0], T5[:1], 13.0, 1.5, 0.01, 5.0).c_plus == [0.0]              # guardrail 60.1: k must be above 0
 
 
 def test_arl0_matches_the_published_values():
@@ -293,7 +293,7 @@ def test_view_vmask_only_for_cusum_charts_and_k_zero(monkeypatch):
     FakeRepo(monkeypatch, values=SAMPLE_A, chart=chart(CUSUM_K=0.0), limits=[row])
     with TestClient(app) as c:
         assert c.get("/api/v1/charts/10/series", params={**Q, "view": "vmask"}).status_code == 400
-        assert c.get("/api/v1/charts/10/series", params=Q).status_code == 200            # the tabular view still works with k = 0
+        assert c.get("/api/v1/charts/10/series", params=Q).status_code == 400            # guardrail 60.1: k <= 0 is refused for the tabular view too
 
 
 # ---- row 6: combined Shewhart-CUSUM ----
@@ -365,7 +365,7 @@ def test_series_combined(monkeypatch):
     assert [(s["rule_code"], s["side"]) for s in p[1]["signals"]] == [("SHEWHART_3_5", "high")] and p[0]["signals"] == []
     assert d["design"]["shewhart_L"] == 3.5 and 380 < d["design"]["arl0_combined"] < 400 and d["warnings"] == []
     both = with_shewhart(monkeypatch, [20.0, 24.0], rules).json()["data"]["points"]
-    assert [s["rule_code"] for s in both[1]["signals"]] == ["CUSUM", "SHEWHART_3_5"]       # either or both codes
+    assert [s["rule_code"] for s in both[1]["signals"]] == ["CUSUM_HIGH", "SHEWHART_3_5"]       # either or both codes (fixed strings, guardrail 63.4)
 
 
 def test_series_without_the_rule_is_plain_cusum(monkeypatch):

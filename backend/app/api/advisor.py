@@ -11,8 +11,5 @@ router = APIRouter(prefix="/api/v1/chart-advisor", tags=["chart-advisor"], respo
 
 @router.post("/recommend", response_model=Envelope[AdviceOut])
 async def recommend(body: AdviceIn) -> Envelope[AdviceOut]:
-    out = await svc.recommend(
-        body.subject.param_id, body.subject.kind,
-        to_utc(body.window.from_).replace(tzinfo=None), to_utc(body.window.to).replace(tzinfo=None), body.intent,
-    )
+    out = await svc.recommend(body)
     return Envelope(data=AdviceOut(**out.data), meta=build_meta(out.query_id, out.counts))

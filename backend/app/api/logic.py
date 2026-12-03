@@ -11,6 +11,7 @@ from app.models import logic as M
 from app.models.schemas import Envelope, to_utc
 from app.responses import AUTH_RESPONSES, ERROR_RESPONSES
 from app.services import logic as svc
+from app.services import machine_health
 
 charts = APIRouter(prefix="/api/v1/charts", tags=["spc-logic"], responses=ERROR_RESPONSES)
 signals = APIRouter(prefix="/api/v1/signals", tags=["spc-logic"], responses={**ERROR_RESPONSES, **AUTH_RESPONSES})
@@ -27,14 +28,22 @@ def _env(out, model=None, status_counts=True):
 # ---- 1 status and signal life cycle ---------------------------------------------------------------------------------------------------
 
 @charts.get("/{chart_id}/status", response_model=Envelope[M.ChartStatusOut])
-async def get_chart_status(chart_id: int, window_points: int = Query(default=25, ge=1, le=1000)):
+async def get_chart_status(chart_id: int, window_points: int | None = Query(default=None, ge=1, le=1000, description="default APP_CONFIG.STATUS_WINDOW_POINTS (25)")):
     """'trial' without frozen limits; 'signal' while a signal in the last window_points points is unacknowledged; else 'in_control'."""
-    return _env(await svc.chart_status(chart_id, window_points), M.ChartStatusOut)
+    from app import appconfig
+    return _env(await svc.chart_status(chart_id, window_points or appconfig.get_status_window_points()), M.ChartStatusOut)
 
 
 @lines.get("/{line_id}/status", response_model=Envelope[M.LineStatusOut])
 async def get_line_status(line_id: str):
     return _env(await svc.line_status(line_id), M.LineStatusOut)
+
+
+@lines.get("/{line_id}/health-check", response_model=Envelope[M.MachineHealthOut])
+async def get_machine_health(line_id: str):
+    """READ ONLY, stores nothing. healthy / unhealthy / not_checked from the machine's saved charts; see app.services.machine_health for the rule."""
+    data, query_id = await machine_health.health_check(line_id)
+    return Envelope(data=M.MachineHealthOut(**data), meta=build_meta(query_id))
 
 
 @lines.get("/{line_id}/reaction-metrics", response_model=Envelope[M.ReactionMetricsOut])
@@ -109,7 +118,7 @@ async def get_sample_size_check(chart_id: int):
 
 
 @charts.get("/{chart_id}/adjustment-audit", response_model=Envelope[M.AdjustmentAuditOut])
-async def get_adjustment_audit(chart_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), lookback_points: int = Query(default=10, ge=1, le=1000)):
+async def get_adjustment_audit(chart_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), lookback_points: int | None = Query(default=None, ge=1, le=1000, description="default APP_CONFIG.ADJUSTMENT_LOOKBACK_POINTS (10)")):
     return _env(await svc.adjustment_audit(chart_id, to_utc(from_).replace(tzinfo=None), to_utc(to).replace(tzinfo=None), lookback_points), M.AdjustmentAuditOut)
 
 

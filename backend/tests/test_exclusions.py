@@ -45,8 +45,8 @@ def test_reason_and_code_are_required(monkeypatch):
         assert r.status_code == 400 and r.json()["code"] == "REASON_REQUIRED", body
         assert fake.exclusion_calls == []
     assert patch(monkeypatch, {"reason": "valid reason"})[0].status_code == 400
-    assert patch(monkeypatch, {"is_excluded": True, "code": "X", "reason": "abcdefghij"})[0].status_code == 200
-    assert patch(monkeypatch, {"is_excluded": True, "code": "X", "reason": "  abcdefghij  "})[0].json()["data"]["reason"] == "abcdefghij"
+    assert patch(monkeypatch, {"is_excluded": True, "code": "BAD_BATCH", "reason": "abcdefghij"})[0].status_code == 200
+    assert patch(monkeypatch, {"is_excluded": True, "code": "BAD_BATCH", "reason": "  abcdefghij  "})[0].json()["data"]["reason"] == "abcdefghij"
 
 
 

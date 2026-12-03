@@ -16,7 +16,7 @@ E = [10, 11, 11, 12, 12, 12, 13, 15, 20]
 
 
 def test_1_status():
-    assert S.common_cause_and_special_cause(False, [{"status": "open"}])["status"] == "trial"
+    assert S.common_cause_and_special_cause(False, [{"status": "open"}])["status"] is None
     assert S.common_cause_and_special_cause(True, [])["status"] == "in_control"
     r = S.common_cause_and_special_cause(True, [{"status": None, "detected_at": datetime(2026, 1, 1)}, {"status": "closed", "detected_at": datetime(2026, 1, 2)}])
     assert r["status"] == "signal" and r["open_signals"] == 1 and r["last_signal_at"] == datetime(2026, 1, 2) and r["window_points"] == 25
@@ -132,10 +132,10 @@ def test_11_over_adjustment():
     r = S.over_adjustment(["2026-01-01T05:00", "2026-01-01T10:00", "2026-01-01T15:00"], [], pts, A)
     assert (r["adjustments"], r["unwarranted"], r["unwarranted_rate"], r["verdict"]) == (3, 3, 1.0, "possible_tampering")
     w = S.over_adjustment(["2026-01-01T06:20"], ["2026-01-01T06:00"], pts, A)
-    assert w["unwarranted"] == 0 and w["runs_test"]["runs"] == 9 and w["runs_test"]["direction"] == "too_many" and w["alternation_signals"] == 0
+    assert w["unwarranted"] == 0 and w["runs_test"] is None and w["verdict"] == "ok" and w["alternation_signals"] == 0
     zig = S.over_adjustment([], [], [f"2026-01-01T00:{m:02d}" for m in range(20)], [1, 2] * 10)
     assert zig["alternation_signals"] >= 1 and zig["verdict"] == "possible_tampering"
-    assert S.over_adjustment([], [], [], [])["verdict"] == "ok"
+    assert S.over_adjustment([], [], [], [])["verdict"] is None
 
 
 def test_12_13_sensitivity_and_frequency():
@@ -155,7 +155,7 @@ def test_12_13_sensitivity_and_frequency():
     assert half["hours_to_detect"] == 0.75 and half["false_alarms_per_day"] == pytest.approx(2 * f["false_alarms_per_day"])
     assert S.sampling_frequency(370.4, 2.0, 3600, 600, 0.1)["expected_nonconforming_units"] == pytest.approx(90)
     assert S.fraction_nonconforming_after_shift(8, 19, 13.5, 1.8, 0) == pytest.approx(0.0027, abs=0.003)
-    with pytest.raises(ValueError):
+    with pytest.raises(__import__("app.errors", fromlist=["InvalidInterval"]).InvalidInterval):
         S.sampling_frequency(370, 2, 0)
 
 

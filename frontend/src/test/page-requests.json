@@ -1,0 +1,5 @@
+[
+  {"key":"list","method":"GET","path":"/api/v1/parameters","query":{}},
+  {"key":"quick","method":"GET","path":"/api/v1/parameters/{param}/page-statistics","query":{"from":"{from}","to":"{to}","machine_id":"{machine}","product_id":"{product}","subgroup_size":"{size}","confidence":"0.95","coverage":"0.99","group":"quick"}},
+  {"key":"slow","method":"GET","path":"/api/v1/parameters/{param}/page-statistics","query":{"from":"{from}","to":"{to}","machine_id":"{machine}","product_id":"{product}","subgroup_size":"{size}","confidence":"0.95","coverage":"0.99","group":"slow"}}
+]

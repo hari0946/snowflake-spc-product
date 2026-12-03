@@ -221,7 +221,7 @@ def test_109_taguchi():
     assert_close(sp.taguchi_signal_to_noise_ratio(y, "smaller")["sn_db"], -20.8517, 1e-3)
     assert_close(sp.taguchi_signal_to_noise_ratio(y, "nominal")["sn_db"], 20.8279, 1e-3)
     assert_close(sp.taguchi_signal_to_noise_ratio(y, "nominal_target", 11)["sn_db"], -10 * math.log10(2 / 3), 1e-9)
-    assert sp.taguchi_signal_to_noise_ratio([0, 5], "larger") == {"n": 2, "mean": 2.5, "s": pytest.approx(3.5355339), "sn_db": None, "reason": "ZERO_RESPONSE"}
+    assert sp.taguchi_signal_to_noise_ratio([0, 5], "larger") == {"n": 2, "mean": 2.5, "s": pytest.approx(3.5355339), "type": "larger", "sn_db": None, "reason": "ZERO_RESPONSE"}
     assert sp.taguchi_signal_to_noise_ratio([0, 0], "smaller")["sn_db"] is None and sp.taguchi_signal_to_noise_ratio([3, 3], "nominal")["reason"] == "ZERO_VARIANCE"
     with pytest.raises(InsufficientData):
         sp.taguchi_signal_to_noise_ratio([3], "nominal")

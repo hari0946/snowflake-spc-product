@@ -1,3 +1,5 @@
+from app.models.schemas import UtcDatetime
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
@@ -24,7 +26,7 @@ class RangeCellOut(BaseModel):
 GrrOut = create_model(
     "GrrOut", method=(Literal["anova", "xbar_r"], ...), p=(int | None, None), o=(int | None, None), r=(int, ...), n=(int | None, None), k=(int | None, None),
     pooled=(bool | None, None), ndc=(int | None, None), verdict=(Literal["acceptable", "conditional", "unacceptable"] | None, None),
-    verdict_basis=(Literal["tv", "tolerance"], "tv"), tolerance_one_sided=(bool, False), tolerance_reason=(str | None, None), pv_zero=(bool, False),
+    verdict_basis=(Literal["tv", "tolerance"], "tv"), tolerance_one_sided=(bool, False), tolerance_reason=(str | None, None), pv_zero=(bool, False), k_constants_version=(str | None, None), process_variation_judgement=(Literal["available", "unable"] | None, None),
     clamped_components=(list[str], []), av_clamped=(bool | None, None), provisional=(bool | None, None), note=(str | None, None),
     anova=(list[AnovaRowOut] | None, None), range_out_of_control=(list[RangeCellOut] | None, None),
     **{f: (float | None, None) for f in _GRR_F}, __doc__="Gauge R&R result (ANOVA or average-and-range).")
@@ -45,6 +47,8 @@ class BiasOut(BaseModel):
     significant: bool
     low_n: bool
     note: str | None
+    reference_uncertainty: float | None = None
+    conclusion_limited: bool = False
 
 
 class ByRefOut(BaseModel):
@@ -76,6 +80,8 @@ class LinearityOut(BaseModel):
     acceptable: bool
     averages_only: bool
     note: str | None
+    few_references: bool = False
+    low_n: bool = False
 
 
 class Type1Out(BaseModel):
@@ -130,22 +136,26 @@ class AgreementOut(BaseModel):
     between: BetweenOut | None
     verdict: Literal["good", "marginal", "poor"] | None
     few_parts: bool
+    weights: str | None = None
 
 
 class UncSourceIn(BaseModel):
     source: str
     type: Literal["A", "B"]
     value: float
-    distribution: Literal["standard", "rectangular", "triangular", "normal"] = "standard"
-    sensitivity: float = 1.0
+    distribution: Literal["standard", "rectangular", "triangular", "normal"] | None = None
+    sensitivity: float = Field(default=1.0, allow_inf_nan=False)
     n: int | None = None
-    k: float | None = None
-    df: float | None = None
+    k: float | None = Field(default=None, allow_inf_nan=False)
+    df: float | None = Field(default=None, allow_inf_nan=False)
+    correlated: bool = False
+    includes_repeatability: bool = False
 
 
 class UncertaintyIn(BaseModel):
     sources: list[UncSourceIn] = Field(min_length=1)
-    tolerance: float | None = Field(default=None, gt=0)
+    tolerance: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    coverage_factor: float | None = Field(default=None, allow_inf_nan=False, description="k; at least 1 (default 2, or t for few degrees of freedom)")
 
 
 class UncSourceOut(BaseModel):
@@ -166,6 +176,8 @@ class UncertaintyOut(BaseModel):
     k: float
     u_expanded: float
     pct_of_tolerance: float | None
+    warnings: list[str] = []
+    correlated_sources: list[str] = []
 
 
 class StabPointOut(BaseModel):
@@ -200,3 +212,35 @@ class StabilityOut(BaseModel):
     drift: DriftOut
     status: Literal["stable", "drifting", "signal"]
     can_freeze: bool
+
+
+class ReadingsStabilityOut(StabilityOut):
+    """The stability of the readings of a parameter, treated as repeated readings of one master: the stability answer plus the time of each reading."""
+    times: list[UtcDatetime]
+
+
+class MsaReadingIn(BaseModel):
+    part_no: int = Field(ge=1, le=100000)
+    operator_id: str = Field(min_length=1, max_length=50)
+    trial_no: int = Field(ge=1, le=1000)
+    value: float | None = Field(default=None, allow_inf_nan=False)
+    rating: float | None = Field(default=None, allow_inf_nan=False)
+    reference_value: float | None = Field(default=None, allow_inf_nan=False)
+
+
+class StudyIn(BaseModel):
+    param_id: int
+    study_type: str = Field(min_length=1, max_length=20)
+    study_date: date | None = None
+    readings: list[MsaReadingIn] = Field(min_length=1, max_length=5000)
+
+
+class StudyOut(BaseModel):
+    study_id: int
+    param_id: int
+    study_type: str
+    n_parts: int
+    n_operators: int
+    n_trials: int
+    n_readings: int
+    created_by: str

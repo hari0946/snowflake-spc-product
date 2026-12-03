@@ -45,7 +45,7 @@ def test_sample_b_twenty_readings():
 
 def test_boundary_identical_readings_have_zero_iqr():
     r = quartiles_and_iqr([5, 5, 5, 5])
-    assert r.q1 == r.q3 == r.median == 5.0 and r.iqr == 0.0 and r.robust_sigma_iqr == 0.0
+    assert r.q1 == r.q3 == r.median == 5.0 and r.iqr == 0.0 and r.robust_sigma_iqr is None
 
 
 # ---- the method ----
@@ -81,7 +81,7 @@ def test_robust_sigma_recovers_sigma_for_normal_data():
 
 def test_more_than_half_identical_gives_zero_iqr_and_is_valid():
     r = quartiles_and_iqr([7, 7, 7, 7, 7, 7, 1, 9])
-    assert r.iqr == 0.0 and r.q1 == 7.0 and r.q3 == 7.0 and r.robust_sigma_iqr == 0.0
+    assert r.iqr == 0.0 and r.q1 == 7.0 and r.q3 == 7.0 and r.robust_sigma_iqr is None and r.iqr_zero
 
 
 # ---- edge cases ----
@@ -101,7 +101,7 @@ def test_route_sample_a(monkeypatch):
     r = get(monkeypatch, SAMPLE_A)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert set(d) == {"n", "q1", "median", "q3", "iqr", "robust_sigma_iqr", "method"}
+    assert set(d) == {"n", "q1", "median", "q3", "iqr", "robust_sigma_iqr", "method", "iqr_zero", "robust_sigma_reason_code"}
     assert (d["n"], d["q1"], d["median"], d["q3"], d["iqr"], d["method"]) == (10, 12.25, 13.5, 14.75, 2.5, "linear_type7")
     assert_close(d["robust_sigma_iqr"], 2.5 / 1.349, TOL)
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
@@ -111,7 +111,7 @@ def test_route_sample_b_and_boundary(monkeypatch):
     d = get(monkeypatch, SAMPLE_B).json()["data"]
     assert (d["q1"], d["q3"], d["iqr"]) == (12.0, 15.0, 3.0)
     d = get(monkeypatch, [5, 5, 5, 5]).json()["data"]
-    assert d["iqr"] == 0.0 and d["robust_sigma_iqr"] == 0.0
+    assert d["iqr"] == 0.0 and d["robust_sigma_iqr"] is None and d["iqr_zero"] is True
 
 
 def test_route_n_below_four_is_422(monkeypatch):

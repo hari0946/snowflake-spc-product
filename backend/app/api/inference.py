@@ -2,11 +2,12 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query
+from pydantic import BaseModel
 
 from app.errors import InvalidInput
 from app.meta import build_meta
 from app.models import inference as M
-from app.models.schemas import Envelope, to_utc
+from app.models.schemas import Envelope, MetaSeeded, to_utc
 from app.models.multivariate import WindowIn
 from app.responses import ERROR_RESPONSES
 from app.services import inference as svc
@@ -60,9 +61,16 @@ async def post_tukey(req: M.GroupedIn):
     return _env(M.TukeyOut, await svc.tukey(req))
 
 
-@router.post("/kruskal-wallis", response_model=Envelope[M.KruskalOut])
+class KruskalEnvelope(BaseModel):
+    data: M.KruskalOut
+    meta: MetaSeeded
+
+
+@router.post("/kruskal-wallis", response_model=KruskalEnvelope)
 async def post_kruskal(req: M.GroupedIn):
-    return _env(M.KruskalOut, await svc.kruskal(req))
+    out = await svc.kruskal(req)
+    meta = build_meta(out.query_id, out.counts)
+    return KruskalEnvelope(data=M.KruskalOut(**out.data), meta=MetaSeeded(**meta.model_dump(), seed=out.data.get("seed")))
 
 
 @router.post("/mann-whitney", response_model=Envelope[M.MannWhitneyOut])

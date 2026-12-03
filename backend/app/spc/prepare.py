@@ -42,13 +42,20 @@ def _label(s: pd.Series) -> pd.Series:
     return s.astype(object).where(s.notna(), "").astype(str)
 
 
+from app.errors import InvalidInput as _InvalidInput
+
+
+class InvalidInput(_InvalidInput, ValueError):
+    """400, and still a ValueError for callers that already catch that."""
+
+
 def _validate(mode: str, size, seconds) -> None:
     if mode not in MODES:
-        raise ValueError(f"SUBGROUP_MODE must be one of {MODES}, got {mode!r}")
+        raise InvalidInput(f"SUBGROUP_MODE must be one of {MODES}, got {mode!r}")
     if mode == "size" and (size is None or int(size) != size or size < 1):
-        raise ValueError("SUBGROUP_SIZE must be an integer >= 1 for mode 'size'")
+        raise InvalidInput("SUBGROUP_SIZE must be an integer >= 1 for mode 'size'")
     if mode == "time" and (seconds is None or not np.isfinite(seconds) or seconds <= 0):
-        raise ValueError("SUBGROUP_SECONDS must be > 0 for mode 'time'")
+        raise InvalidInput("SUBGROUP_SECONDS must be > 0 for mode 'time'")
 
 
 def _epoch_seconds(ts: pd.Series) -> pd.Series:
@@ -73,7 +80,7 @@ def prepare_measurements(
     n_excluded = int(drop.sum())
     df = df.loc[~drop]
 
-    null = df["VALUE"].isna()
+    null = df["VALUE"].isna() | ~np.isfinite(pd.to_numeric(df["VALUE"], errors="coerce").to_numpy(dtype="float64", na_value=np.nan))   # NaN, NULL and +/-Inf are dropped and counted
     n_null = int(null.sum())
     df = df.loc[~null].copy().reset_index(drop=True)
     df["VALUE"] = df["VALUE"].astype("float64")

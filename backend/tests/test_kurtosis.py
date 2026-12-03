@@ -92,11 +92,11 @@ def test_zero_variance_is_null_with_reason():
 def test_small_n_returns_the_value_without_classification():
     r = excess_kurtosis(SAMPLE_E)
     assert r.excess_kurtosis is not None and r.classification is None and r.reason_code is None
-    assert excess_kurtosis(np.random.default_rng(2).normal(size=49)).classification is None
+    assert excess_kurtosis(np.random.default_rng(2).normal(size=29)).classification is None
 
 
-def test_classification_starts_at_n_50():
-    r = excess_kurtosis(np.random.default_rng(2).normal(size=50))
+def test_classification_starts_at_n_30():
+    r = excess_kurtosis(np.random.default_rng(2).normal(size=30))
     assert r.classification in {"light", "normal", "heavy"}
 
 
@@ -126,7 +126,7 @@ def test_route_sample_e(monkeypatch):
     assert d["n"] == 9 and d["classification"] is None and d["reason_code"] is None
     assert_close(d["excess_kurtosis"], 4.0567, TOL)
     assert_close(d["max_abs_z"], 2.3558, 1e-3)
-    assert set(d) == {"n", "excess_kurtosis", "classification", "max_abs_z", "reason_code"}
+    assert set(d) == {"n", "excess_kurtosis", "classification", "max_abs_z", "reason_code", "hint"}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (9, 0, 0)
 
 

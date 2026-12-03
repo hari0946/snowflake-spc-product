@@ -48,7 +48,7 @@ def test_get_parameter(monkeypatch):
         body = r.json()
         assert set(body["meta"]) == META_KEYS
         assert body["data"] == {"param_id": 1, "machine_id": "M1", "tag": "T1", "uom": "mm", "lsl": 1.0, "usl": 9.0,
-                                "target": None, "resolution": 0.01, "is_one_sided": False}
+                                "target": None, "resolution": 0.01, "is_one_sided": False, "is_control_material": False, "expected_drift": False, "is_customer_critical": False}
         r = c.get("/api/v1/parameters/2")
         assert r.status_code == 404 and r.json()["code"] == "PARAMETER_NOT_FOUND"
         assert c.get("/api/v1/parameters/abc").status_code == 400
@@ -99,7 +99,7 @@ def test_freeze_happy_path(monkeypatch):
     assert_close(d["cl"], lim.cl)
     assert_close(d["ucl"], lim.ucl)
     assert_close(d["sigma"], lim.sigma)
-    assert (d["sigma_method"], d["n_points"], d["limit_source"], d["locked_by"]) == ("mr", 10, "BASELINE", "alice")
+    assert (d["sigma_method"], d["n_points"], d["limit_source"], d["locked_by"]) == ("mr", 10, "phase1", "alice")
     assert d["valid_from"] == "2026-01-01T00:10:00.000000Z" and d["valid_to"] is None
     assert d["source_query_id"] == "q-meas" and d["limit_id"] == 501
     assert meta["n_used"] == 10 and meta["query_id"] == "q-insert-limits"
@@ -274,8 +274,8 @@ def test_signals_without_frozen_limits_store_nothing(monkeypatch):
     _spy_rules(monkeypatch)
     with client() as c:
         r = c.get("/api/v1/charts/10/signals", params=Q)
-    assert r.status_code == 200 and r.json()["data"] == {"signals": []}
-    assert fake.signal_calls == []
+    assert r.status_code == 409 and r.json()["code"] == "LIMITS_NOT_FROZEN"                # guardrail 34.1: refused, nothing evaluated
+    assert fake.signal_calls == [] and fake.stored_signals == []
 
 
 def test_signals_errors(monkeypatch):

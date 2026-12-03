@@ -19,11 +19,11 @@ def common_cause_and_special_cause(has_frozen_limits: bool, signals, window_poin
     signals of the last `window_points` points: dicts with 'status' (None / 'open' / 'acknowledged' / 'in_action' / 'closed') and optionally 'detected_at'.
     status 'trial' without frozen limits, 'signal' while any signal is still open (unacknowledged), else 'in_control'. An acknowledged signal is kept
     (never deleted) but no longer keeps the chart in 'signal'."""
-    if not has_frozen_limits:
-        return {"status": "trial", "open_signals": 0, "last_signal_at": None, "window_points": window_points}
+    if not has_frozen_limits:                       # no frozen limits: no status at all (never 'in_control')
+        return {"status": None, "reason_code": "LIMITS_NOT_FROZEN", "open_signals": 0, "last_signal_at": None, "window_points": window_points}
     opened = [s for s in signals if (s.get("status") or "open") == "open"]
     times = [s["detected_at"] for s in signals if s.get("detected_at") is not None]
-    return {"status": "signal" if opened else "in_control", "open_signals": len(opened), "last_signal_at": max(times) if times else None,
+    return {"status": "signal" if opened else "in_control", "reason_code": None, "open_signals": len(opened), "last_signal_at": max(times) if times else None,
             "window_points": window_points}
 
 
@@ -32,9 +32,12 @@ def common_cause_and_special_cause(has_frozen_limits: bool, signals, window_poin
 def rational_subgrouping(subgroups: dict, max_span_s: float | None = None) -> dict:
     """subgroups: {subgroup_id: {"keys": {"machine": [...], "product": [...], "shift": [...], "operator": [...]}, "times": [seconds]}}. A subgroup is mixed
     when its readings do not share one machine, product or shift, or span more than max_span_s (reason 'span'). A change of operator is a warning (not
-    mixed). A key list that is missing or contains None cannot be verified (listed in `unverifiable`). One-reading subgroups are not audited."""
-    mixed, warnings, unverifiable, audited = [], {}, set(), 0
+    mixed). A key list that is missing or contains None cannot be verified (listed in `unverifiable`). One-reading subgroups are not audited. A subgroup flagged multi_cavity is routed to the three-way chart (listed in `routed`), never blocked."""
+    mixed, warnings, unverifiable, audited, routed = [], {}, set(), 0, []
     for sid, g in subgroups.items():
+        if g.get("multi_cavity"):                    # a deliberate within-subgroup structure (cavities, heads) is not "mixed": use the three-way chart
+            routed.append({"subgroup_id": sid, "route_to": "THREE_WAY"})
+            continue
         keys = g.get("keys") or {}
         times = list(g.get("times") or [])
         n = max([len(v) for v in keys.values() if v is not None] + [len(times)] + [0])
@@ -58,7 +61,7 @@ def rational_subgrouping(subgroups: dict, max_span_s: float | None = None) -> di
         if reasons:
             mixed.append({"subgroup_id": sid, "reasons": reasons})
     return {"n_subgroups": audited, "n_mixed": len(mixed), "mixed": mixed, "pct_mixed": 100 * len(mixed) / audited if audited else 0.0,
-            "warnings": warnings, "unverifiable": sorted(unverifiable)}
+            "warnings": warnings, "unverifiable": sorted(unverifiable), "routed": routed}
 
 
 # ------------------------------------------------------------------ 3 check the spread chart first
@@ -90,6 +93,8 @@ def phase_i_and_phase_ii(values, has_cause, max_passes: int = 3) -> dict:
     recompute; at most 3 passes. Returns every pass {cl, ucl, lcl, sigma, n, flagged, excluded} and the final one. A flagged point without a cause stays
     in the data (the baseline is then not stable)."""
     from app.spc import charts as chart_types
+    if not 1 <= max_passes <= 3:
+        raise ValueError("Phase I allows at most 3 passes")
     x = np.asarray(values, dtype="float64")
     cause = np.asarray(has_cause, dtype=bool)
     keep = np.ones(len(x), dtype=bool)
@@ -177,53 +182,92 @@ def short_term_and_long_term_variation(sigma_within: KindedSigma, sigma_overall:
     if sigma_within.kind != "within" or sigma_overall.kind != "overall":
         raise ValueError("pass the within sigma first and the overall sigma second")
     ratio = None if not sigma_within.value > 0 else sigma_overall.value / sigma_within.value
-    return {"overall_over_within": ratio, "ppk_over_cpk": None if not cpk or ppk is None else ppk / cpk, "between_subgroup_movement": bool(ratio is not None and ratio > 1.3)}
+    moved = bool(ratio is not None and ratio > 1.3)
+    return {"overall_over_within": ratio, "reason_code": None if ratio is not None else "ZERO_WITHIN_SIGMA", "ppk_over_cpk": None if not cpk or ppk is None else ppk / cpk, "between_subgroup_movement": moved,
+            "message": "process moves between subgroups" if moved else None}
 
 
 # ------------------------------------------------------------------ 8 independence assumption
 
-def independence_assumption(values, min_n: int = 30) -> dict:
-    """Lag-1 autocorrelation of the plotted baseline points. n < min_n: 'not_assessed'. |r1| <= 1.96/sqrt(n) 'independent'; <= 0.5 'weak'; above 'strong'. A
-    significant Mann-Kendall trend (n >= 8) is named in the recommendation ('trend chart'). A negative r1 beyond the bound adds a warning.
-    Recommendation for 'strong' (in order): longer sampling interval, residual (AR(1)) chart, EWMA prediction chart, individuals with overall-sigma limits."""
+INDEPENDENCE_REMEDIES = ["longer sampling interval", "residual (AR(1)) chart", "EWMA prediction chart", "individuals chart with overall-sigma limits plus a trend test"]
+
+
+def independence_assumption(values, min_n: int = 30, times=None) -> dict:
+    """Lag-1 autocorrelation of the plotted baseline points. NaN / Inf readings are dropped and counted (n_dropped) first. n < min_n: 'not_assessed' (no
+    classification). Zero variance: valid False, reason ZERO_VARIANCE. |r1| <= 1.96/sqrt(n) 'independent'; <= 0.5 'weak'; above 'strong'. A significant
+    Mann-Kendall trend (n >= 8) is named: 'trend, not autocorrelation' with a pointer to the trend chart. A negative r1 beyond the bound adds a warning. With
+    `times`, sampling_regular False (flagged) when the gap CV exceeds 0.5. Recommendation for 'strong' (in order): longer sampling interval, residual (AR(1))
+    chart, EWMA prediction chart, individuals with overall-sigma limits."""
     from app.spc import distribution_checks as dc
-    x = np.asarray(values, dtype="float64")
+    raw = np.asarray(values, dtype="float64")
+    ok = np.isfinite(raw)
+    x, n_dropped = raw[ok], int((~ok).sum())
     n = len(x)
-    if n < min_n or n < 3 or np.ptp(x) == 0:
-        return {"r1": None, "n": n, "classification": "not_assessed", "recommendation": None, "warnings": [], "trend_detected": False}
+    reg = True
+    if times is not None and len(times) == len(raw):
+        t = np.asarray([float(v) if isinstance(v, (int, float, np.integer, np.floating)) else np.datetime64(v, "s").astype("int64") for v in np.asarray(times, dtype=object)[ok]], dtype="float64")
+        gaps = np.diff(t)
+        reg = bool(len(gaps) == 0 or gaps.mean() == 0 or gaps.std() / gaps.mean() <= 0.5)
+    base = {"r1": None, "n": n, "n_dropped": n_dropped, "classification": "not_assessed", "recommendation": None, "recommendations": [], "warnings": [],
+            "trend_detected": False, "valid": True, "reason_code": None, "sampling_regular": reg, "explanation": None}
+    if not reg:
+        base["warnings"] = ["IRREGULAR_SAMPLING_INTERVALS"]
+    if n >= 1 and np.ptp(x) == 0:
+        return {**base, "valid": False, "reason_code": "ZERO_VARIANCE"}
+    if n < min_n or n < 3:
+        return base
     r1 = float(dc._acf(x, 1)[0])
     bound = 1.96 / math.sqrt(n)
     mk = dc.mann_kendall_trend_test(x, min_n=3) if n >= 8 else None
     trend = bool(mk and mk["p_value"] < 0.05)
     cls = "independent" if abs(r1) <= bound else "weak" if abs(r1) <= 0.5 else "strong"
-    warns = ["NEGATIVE_AUTOCORRELATION_OVER_ADJUSTMENT_OR_MIXED_STREAMS"] if r1 < -bound else []
+    warns = base["warnings"] + (["NEGATIVE_AUTOCORRELATION_OVER_ADJUSTMENT_OR_MIXED_STREAMS"] if r1 < -bound else [])
     rec = None
+    recs: list[str] = []
+    expl = None
+    if trend and cls != "independent":
+        expl = "trend, not autocorrelation: the lag-1 correlation is produced by the trend; look at the trend chart"
     if cls == "strong":
         rec = "trend chart" if trend else ("longer sampling interval, a residual (AR(1)) chart, an EWMA prediction chart, or an individuals chart with overall-sigma limits plus a trend test")
-    return {"r1": r1, "n": n, "classification": cls, "recommendation": rec, "warnings": warns, "trend_detected": trend, "bound": bound}
+        recs = INDEPENDENCE_REMEDIES                     # in this order
+    return {**base, "r1": r1, "classification": cls, "recommendation": rec, "recommendations": list(recs), "warnings": warns, "trend_detected": trend, "bound": bound,
+            "explanation": expl}
 
 
 # ------------------------------------------------------------------ 9 normality assumption
 
-def normality_assumption(values, alpha: float = 0.05) -> dict:
+NORMALITY_NEXT_STEPS = ["look for outliers", "look for mixtures of populations", "check for a physical bound", "check rounding / measurement resolution",
+                        "then a fitted distribution or a transformation"]      # causes first, a different model last
+
+
+def normality_assumption(values, alpha: float = 0.05, one_sided: bool = False) -> dict:
     """Anderson-Darling p >= alpha for n >= 20, otherwise 'not_assessed' with a warning (the Shapiro-Wilk statistic is still shown). normality_ok is None when
     not assessed. When false the caller offers: look for causes first (outliers, mixtures, a bound, rounding), then a fitted distribution or a transformation."""
     from app.spc import distribution_checks as dc
-    x = np.asarray(values, dtype="float64")
+    raw = np.asarray(values, dtype="float64")
+    x = raw[np.isfinite(raw)]
+    n_dropped = int(len(raw) - len(x))
     n = len(x)
+    if one_sided:                                   # a one-sided characteristic (a bound at zero, a ceiling) is not normal by nature: the normal method is skipped by default
+        return {"test": None, "statistic": None, "p_value": None, "n": n, "n_dropped": n_dropped, "normality_ok": None, "status": "skipped",
+                "warnings": ["ONE_SIDED_NORMAL_METHOD_SKIPPED"], "reason": "ONE_SIDED_CHARACTERISTIC"}
     if n < 3 or np.ptp(x) == 0:
-        return {"test": None, "statistic": None, "p_value": None, "n": n, "normality_ok": None, "status": "not_assessed", "warnings": ["TOO_FEW_OR_IDENTICAL_READINGS"]}
+        return {"test": None, "statistic": None, "p_value": None, "n": n, "n_dropped": n_dropped, "normality_ok": None, "status": "not_assessed", "warnings": ["TOO_FEW_OR_IDENTICAL_READINGS"]}
     if n < 20:
         sw = dc.shapiro_wilk_test(x)
-        return {"test": "shapiro_wilk", "statistic": sw["statistic"], "p_value": sw["p_value"], "n": n, "normality_ok": None, "status": "not_assessed",
+        return {"test": "shapiro_wilk", "statistic": sw["statistic"], "p_value": sw["p_value"], "n": n, "n_dropped": n_dropped, "normality_ok": None, "status": "not_assessed",
                 "warnings": ["FEWER_THAN_20_READINGS_NORMALITY_NOT_ASSESSED"]}
     ad = dc.anderson_darling_test(x)
+    if ad["p_value"] < alpha and len(np.unique(x)) < 10:         # a coarse gauge makes the test reject for the wrong reason: a resolution warning, not a rejection
+        return {"test": "anderson_darling", "statistic": ad["statistic"], "p_value": ad["p_value"], "n": n, "n_dropped": n_dropped, "normality_ok": None, "status": "not_assessed",
+                "warnings": ["COARSE_RESOLUTION_NORMALITY_NOT_ASSESSED"], "reason": "COARSE_RESOLUTION"}
     ok = bool(ad["p_value"] >= alpha)
     warns = [] if ok else ["NORMALITY_REJECTED_LOOK_FOR_CAUSES_THEN_USE_A_NON_NORMAL_METHOD"]
+    steps = [] if ok else list(NORMALITY_NEXT_STEPS)
     if len(np.unique(x)) < 10:
         warns.append("COARSE_RESOLUTION_TIES")
-    return {"test": "anderson_darling", "statistic": ad["statistic"], "p_value": ad["p_value"], "n": n, "normality_ok": ok, "status": "ok" if ok else "rejected",
-            "warnings": warns, **dc.skew_kurtosis(x)}
+    return {"test": "anderson_darling", "statistic": ad["statistic"], "p_value": ad["p_value"], "n": n, "n_dropped": n_dropped, "normality_ok": ok, "status": "ok" if ok else "rejected",
+            "warnings": warns, "next_steps": steps, **dc.skew_kurtosis(x)}
 
 
 # ------------------------------------------------------------------ 10 zones
@@ -234,7 +278,7 @@ def zones(cl: float, ucl: float, lcl: float, values=None, lcl_is_clamped: bool =
     'above' | 'below' | 'on'. A point exactly on a boundary belongs to the outer zone (display only; the rules stay strict)."""
     wu, wl = (ucl - cl) / 3.0, (cl - lcl) / 3.0
     if not (wu > 0 and wl > 0):
-        return {"zones": None, "points": []}
+        return {"zones": None, "points": [], "reason_code": "ZERO_VARIANCE"}
     z = {"u1": cl + wu, "u2": cl + 2 * wu, "l1": None if lcl_is_clamped else cl - wl, "l2": None if lcl_is_clamped else cl - 2 * wl}
     pts = []
     for v in (values if values is not None else []):
@@ -247,11 +291,15 @@ def zones(cl: float, ucl: float, lcl: float, values=None, lcl_is_clamped: bool =
 
 # ------------------------------------------------------------------ 11 over-adjustment
 
+RUNS_MIN_POINTS = 20            # the runs test about the median is not judged below this many points
+ALTERNATION_MIN_POINTS = 14     # the smallest series any pattern test can judge
+
+
 def over_adjustment(adjustment_times, signal_times, point_times, values, lookback_points: int = 10, min_n_r1: int = 30) -> dict:
     """Detects tampering. A recorded adjustment is warranted when a chart signal occurred within the last `lookback_points` plotted points before it (a signal
     acknowledged afterwards still counts). unwarranted_rate = unwarranted / all. Also: the alternation rule (14 alternating points), the runs test about the
     median (too many runs) and a negative lag-1 autocorrelation beyond -1.96/sqrt(n) with n >= 30. verdict 'possible_tampering' when unwarranted adjustments exist
-    or the series pattern shows over-correction."""
+    or the series pattern shows over-correction; None (no verdict) when there is no adjustment and too few points for any pattern test."""
     from app.spc import distribution_checks as dc
     from app.spc import rules as R
     adj = list(adjustment_times)
@@ -273,24 +321,29 @@ def over_adjustment(adjustment_times, signal_times, point_times, values, lookbac
         ctx = R.build_context(x, float(x.mean()), max(float(x.std(ddof=1)), 1e-12))
         alt = len(R.RULES["R7_ALTERNATING_14"](ctx, None))
     runs, r1 = None, None
-    if len(x) >= 10 and np.ptp(x) > 0:
+    if len(x) >= RUNS_MIN_POINTS and np.ptp(x) > 0:
         rt = dc.runs_test(x)
         runs = {"runs": rt["runs"], "expected": rt["expected_runs"], "direction": rt["direction"], "p_value": rt["p_value"]} if rt["valid"] else None
     if len(x) >= min_n_r1 and np.ptp(x) > 0:
         r1 = float(dc._acf(x, 1)[0])
     pattern = alt > 0 or bool(runs and runs["direction"] == "too_many" and runs["p_value"] < 0.05) or bool(r1 is not None and r1 < -1.96 / math.sqrt(len(x)))
     return {"adjustments": len(adj), "unwarranted": unwarranted, "unwarranted_rate": (unwarranted / len(adj)) if adj else None, "r1": r1, "alternation_signals": alt,
-            "runs_test": runs, "verdict": "possible_tampering" if (unwarranted > 0 or pattern) else "ok"}
+            "runs_test": runs, "verdict": None if (not adj and len(x) < ALTERNATION_MIN_POINTS) else "possible_tampering" if (unwarranted > 0 or pattern) else "ok"}
 
 
 # ------------------------------------------------------------------ 12 subgroup size and sensitivity
 
-def subgroup_size_and_sensitivity(delta: float, power: float = 0.5, L: float = 3.0, ns=(1, 2, 3, 4, 5, 6, 8, 9, 10, 15, 20, 25)) -> dict:
+def subgroup_size_and_sensitivity(delta: float, power: float = 0.5, L: float = 3.0, ns=(1, 2, 3, 4, 5, 6, 8, 9, 10, 15, 20, 25), rate_per_h: float | None = None) -> dict:
     """Detection probability of one subgroup P(n) and ARL1 = 1/P for sizes ns, the smallest n for the required power, and the guidance of the sheet. delta = 0 ->
     ValueError; n required above 25 recommends EWMA / CUSUM; n = 1 is a last resort."""
+    from app.errors import BadArgument
     from app.spc import run_length as rl
+    for n_ in ns:
+        if isinstance(n_, bool) or not isinstance(n_, int) or n_ < 1:
+            raise BadArgument("every subgroup size must be a positive whole number")
     req = rl.sample_size_to_detect_a_shift(delta, power, L)
-    table = [{"n": n, "power": rl.xbar_power(delta, n, L), "arl1": 1 / rl.xbar_power(delta, n, L)} for n in ns]
+    table = [{"n": n, "power": rl.xbar_power(delta, n, L), "arl1": 1 / rl.xbar_power(delta, n, L),
+              "minutes_to_collect": None if not rate_per_h else n / rate_per_h * 60.0} for n in ns]       # time to collect n parts at the production rate
     if req["n_required"] > 25:
         rec = "n above 25: use an EWMA or CUSUM chart for a shift this small instead of larger subgroups"
     elif abs(delta) < 1:
@@ -299,7 +352,8 @@ def subgroup_size_and_sensitivity(delta: float, power: float = 0.5, L: float = 3
         rec = f"n = {max(req['n_required'], 2)} detects this shift quickly; keep the subgroup rational (short time span)"
     else:
         rec = f"n = {req['n_required']}: check that the subgroup is still rational (collected in a short time span)"
-    return {"n_required": req["n_required"], "achieved_power": req["achieved_power"], "table": table, "recommendation": rec}
+    return {"n_required": req["n_required"], "achieved_power": req["achieved_power"], "table": table, "recommendation": rec,
+            "minutes_to_collect_required": None if not rate_per_h else req["n_required"] / rate_per_h * 60.0}
 
 
 # ------------------------------------------------------------------ 13 sampling frequency
@@ -308,8 +362,9 @@ def sampling_frequency(arl0: float, arl1: float, interval_s: float, rate_per_h: 
                        intervals=None) -> dict:
     """time to detect = (ARL1 - 0.5) h; false-alarm interval = ARL0 h; units before detection = time to detect x rate; expected nonconforming = that x fraction
     nonconforming after the shift. `intervals` (seconds) adds a comparison table. interval <= 0 -> ValueError."""
-    if not interval_s > 0:
-        raise ValueError("the sampling interval must be above 0")
+    if interval_s is None or not interval_s > 0:
+        from app.errors import InvalidInterval
+        raise InvalidInterval("the sampling interval is missing, zero or negative")
     h = interval_s / 3600.0
 
     def row(sec):
@@ -331,16 +386,22 @@ def fraction_nonconforming_after_shift(lsl, usl, mu: float, sigma: float, delta:
 
 # ------------------------------------------------------------------ 14 how much data for limits
 
-def how_much_data_for_limits(n_subgroups: int, n_readings: int) -> dict:
+def how_much_data_for_limits(n_subgroups: int, n_readings: int, n_products: int = 1, min_points: int | None = None, r1: float | None = None) -> dict:
     """limit_status: fewer than 20 subgroups (or 20 individual readings) -> 'trial' (cannot be frozen without an override); 20-24 subgroups or fewer than 100
     readings -> 'provisional'; at least 25 subgroups and 100 readings -> 'established'. A recalculation is proposed once the baseline reaches 100 subgroups."""
-    if n_subgroups < 20:
+    if min_points is None:
+        from app import appconfig
+        min_points = appconfig.get_min_points_for_limits()
+    if n_subgroups < min_points:
         st = "trial"
     elif n_subgroups >= 25 and n_readings >= 100:
         st = "established"
     else:
         st = "provisional"
-    return {"limit_status": st, "n_points": n_subgroups, "n_readings": n_readings, "n_required": 20, "may_freeze": st != "trial", "review_proposed": n_subgroups >= 100}
+    short_run = st == "trial" and n_products > 1              # several parts, each with too few readings for limits of its own: standardise them (Z-MR chart)
+    warnings = ["AUTOCORRELATED_DATA_NEED_MORE_POINTS"] if r1 is not None and abs(r1) > 0.5 else []        # a warning only: the status rule is unchanged
+    return {"limit_status": st, "n_points": n_subgroups, "n_readings": n_readings, "n_found": n_subgroups, "n_required": min_points, "may_freeze": st != "trial",
+            "review_proposed": n_subgroups >= 100, "route_to": "ZMR" if short_run else None, "warnings": warnings}
 
 
 # ------------------------------------------------------------------ 15 how much data for capability
@@ -360,27 +421,36 @@ def capability_verdict(value: float | None, lower: float | None, threshold: floa
 
 # ------------------------------------------------------------------ 16 measurement resolution
 
-def measurement_resolution(ranges, readings, sigma_within: float, declared_resolution: float | None = None, range_ucl: float | None = None) -> dict:
+def measurement_resolution(ranges, readings, sigma_within: float, declared_resolution: float | None = None, range_ucl: float | None = None,
+                           tolerance: float | None = None) -> dict:
     """Checks on the baseline: number of distinct range values within the range limit, share of zero ranges, the observed increment (smallest non-zero difference
     between distinct readings) over sigma_within. adequate: >= 5 distinct ranges, <= 25 % zeros and increment <= sigma/2; marginal: exactly 4 distinct ranges or increment
     up to sigma; inadequate otherwise."""
     r = np.asarray(ranges, dtype="float64")
     if range_ucl is not None:
         r = r[r <= range_ucl]
-    x = np.unique(np.asarray(readings, dtype="float64"))
-    inc = float(np.min(np.diff(x))) if len(x) > 1 else None
+    x = np.unique(np.round(np.asarray(readings, dtype="float64"), 12))        # 0.1 steps carry binary noise (0.30000000000000004): round it away first
+    inc = round(float(np.min(np.diff(x))), 12) if len(x) > 1 else None
     use = declared_resolution if declared_resolution else inc
     n_distinct = int(len(np.unique(np.round(r, 12))))
     zero = float(np.mean(r == 0)) if len(r) else 0.0
     ratio = None if use is None or not sigma_within > 0 else use / sigma_within
+    source = "declared" if declared_resolution else ("observed" if inc is not None else None)
     if n_distinct < 4 or zero > 0.25 or (ratio is not None and ratio > 1.0):
         st = "inadequate"
     elif n_distinct == 4 or (ratio is not None and ratio > 0.5):
         st = "marginal"
     else:
         st = "adequate"
-    return {"resolution_declared": declared_resolution, "increment_observed": inc, "n_distinct_ranges": n_distinct, "share_zero_ranges": zero, "sigma_within": sigma_within,
-            "increment_over_sigma": None if inc is None or not sigma_within > 0 else inc / sigma_within, "status": st}
+    note = None
+    if st != "adequate":
+        note = "the gauge is too coarse for this process: rounding and truncation cannot be told apart from the data, so both are reported as a coarse resolution"
+    return {"resolution_declared": declared_resolution, "resolution_source": source,
+            "resolution_note": "no resolution declared on the parameter: the observed increment is used" if source == "observed" else None, "note": note,
+            "reason_code": None if sigma_within > 0 else "ZERO_SIGMA_WITHIN",
+            "increment_observed": inc, "n_distinct_ranges": n_distinct, "share_zero_ranges": zero, "sigma_within": sigma_within,
+            "increment_over_sigma": None if inc is None or not sigma_within > 0 else inc / sigma_within, "status": st,
+            "tolerance_rule_ok": None if use is None or not tolerance else bool(use <= tolerance / 10.0 + 1e-12)}        # the increment is at most a tenth of the tolerance
 
 
 # ------------------------------------------------------------------ 17 measurement system first
@@ -414,15 +484,26 @@ def true_process_cp(cp_observed: float, pct_grr_tv: float) -> float:
 
 # ------------------------------------------------------------------ 18 stratification and mixed streams
 
-def stratification_and_mixed_streams(groups: dict, alpha: float = 0.01, share_threshold: float = 0.20) -> dict:
+def stratification_and_mixed_streams(groups: dict, alpha: float = 0.01, share_threshold: float = 0.20, test: str = "anova") -> dict:
     """One-way ANOVA of the readings by stream key. between-stream variance sigma2_b = (MSB - MSW)/n0 (n0 = the effective group size), share = sigma2_b /
     (sigma2_b + MSW). Verdict 'mixed' when p < alpha AND share > threshold; a significant difference below the share threshold (or a large share that is not
     significant) is information only. Recommendation: one chart per stream, a between / within chart, or a standardised short-run chart; many streams -> group charts."""
     from app.spc import inference as inf
-    xs = {k: np.asarray(v, dtype="float64") for k, v in groups.items()}
-    a = inf.one_way_anova(xs)
+    if test not in ("anova", "kruskal"):
+        raise ValueError("test must be 'anova' or 'kruskal'")
+    xs_all = {k: np.asarray(v, dtype="float64") for k, v in groups.items()}
+    xs = {k: v for k, v in xs_all.items() if len(v) >= 3}                    # groups with fewer than 3 readings are excluded and listed
+    excluded = [str(k) for k, v in xs_all.items() if len(v) < 3]
+    if len(xs) < 2:
+        return {"n_levels": len(xs), "f": None, "p_value": None, "between_share": None, "verdict": "single_stream", "recommendation": None, "excluded": excluded,
+                "short_run_route": None}
+    a = dict(inf.one_way_anova(xs))
+    if test == "kruskal" and a["f"] is not None:                    # the rank test judges significance; the variance share still comes from the mean squares
+        kw = inf.kruskal_wallis(xs)
+        a["p_value"] = kw["p_value"] if kw["p_value"] is not None else a["p_value"]
     if a["f"] is None:
-        return {"n_levels": len(xs), "f": None, "p_value": None, "between_share": None, "verdict": "single_stream", "recommendation": None}
+        return {"n_levels": len(xs), "f": None, "p_value": None, "between_share": None, "verdict": "single_stream", "recommendation": None, "excluded": excluded,
+                "short_run_route": None}
     n = np.array([len(v) for v in xs.values()], dtype=float)
     k, N = len(xs), n.sum()
     n0 = (N - np.sum(n ** 2) / N) / (k - 1)
@@ -431,13 +512,14 @@ def stratification_and_mixed_streams(groups: dict, alpha: float = 0.01, share_th
     mixed = bool(a["p_value"] < alpha and share > share_threshold)
     rec = None
     if mixed:
-        rec = "one chart per stream" if k <= 8 else "a between / within chart or group charts (max / min per group)"
+        rec = ("one chart per stream, or - when the streams are intentionally pooled (a family of parts) - a standardised short-run chart" if k <= 8
+               else "a between / within chart or group charts (max / min per group), not one test or chart per stream")
     elif a["p_value"] < alpha:
         rec = "streams differ significantly but the between-stream share is below the threshold: information only"
     elif share > share_threshold:
         rec = "between-stream share is large but not statistically significant: information only"
-    return {"n_levels": k, "f": a["f"], "p_value": a["p_value"], "between_share": share, "verdict": "mixed" if mixed else "single_stream", "recommendation": rec,
-            "sigma2_between": s2b, "msw": a["msw"]}
+    return {"n_levels": k, "test": test, "f": a["f"], "p_value": a["p_value"], "between_share": share, "verdict": "mixed" if mixed else "single_stream", "recommendation": rec,
+            "sigma2_between": s2b, "msw": a["msw"], "excluded": excluded, "short_run_route": "ZMR" if mixed else None}
 
 
 # ------------------------------------------------------------------ 19 false alarms against detection speed
@@ -483,6 +565,8 @@ def attribute_chart_sample_size(model: str, rate: float, sizes) -> dict:
         raise ValueError("sizes must be positive")
     if model not in ("binomial", "poisson"):
         raise ValueError("model must be binomial or poisson")
+    if not (isinstance(rate, (int, float)) and math.isfinite(rate)) or rate < 0 or (model == "binomial" and rate > 1):
+        raise ValueError("the rate must be a finite number: a proportion in [0, 1] (binomial) or a non-negative count per unit (Poisson)")
     n_min = float(np.percentile(s, 10))
     if rate <= 0:
         return {"model": model, "rate": rate, "n_min": n_min, "expected_count_min": 0.0, "share_zero_samples": 1.0, "status": "inadequate", "recommended_n_for_lcl": None,

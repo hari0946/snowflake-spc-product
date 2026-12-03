@@ -1,6 +1,7 @@
 """Chart use-cases: create, Phase I freeze, series. Repository I/O here; maths in app/spc/."""
 import json
 from dataclasses import dataclass
+import contextvars
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,7 +19,8 @@ from app.spc.constants import CONSTANTS_VERSION
 from app.spc.prepare import PrepareCounts
 from app.spc.series import SeriesLimit, assemble_mamr_series, assemble_ewma_pred_series, assemble_lj_series, assemble_trend_series, assemble_zone_series, assemble_mr_series, assemble_residual_series, assemble_s2_series, assemble_series, assemble_spread_series, signal_records, spread_gate
 
-LIMIT_SOURCE_BASELINE = "BASELINE"
+LIMIT_SOURCES = ("phase1", "standard_given", "acceptance")     # the only values of CTRL_LIMITS.LIMIT_SOURCE
+LIMIT_SOURCE_BASELINE = "phase1"
 _WIDE_FROM = datetime(1900, 1, 1)
 _WIDE_TO = datetime(9999, 12, 31)
 
@@ -37,10 +39,17 @@ def _chart_type(code: str) -> chart_types.ChartType:
         raise UnsupportedChartType(f"chart_type {code!r} is not supported; expected one of {sorted(chart_types.CHART_TYPES)}")
 
 
+MOD_PARAMS: contextvars.ContextVar = contextvars.ContextVar("modified_params", default=(0.01, 0.00135))     # (delta, alpha) of a MODIFIED chart, set by the route
+
+
 async def _chart_or_404(chart_id: int) -> repo.DictResult:
     res = await repo.fetch_chart(chart_id)
     if res.row is None:
         raise ChartNotFound(chart_id)
+    if str(res.row.get("CHART_TYPE", "")).upper() == "MODIFIED":          # the modified limits need the specification of the parameter
+        prm = (await repo.fetch_parameter(res.row["PARAM_ID"])).row or {}
+        res.row["_DELTA"], res.row["_ALPHA"] = MOD_PARAMS.get()
+        res.row["_USL"], res.row["_LSL"] = (None if prm.get(k) is None or pd.isna(prm.get(k)) else float(prm[k]) for k in ("USL", "LSL"))
     return res
 
 
@@ -90,12 +99,18 @@ def _span(chart) -> int:
     w = chart.get("SUBGROUP_SIZE")
     if w is None or pd.isna(w) or int(w) != w or int(w) < 2:
         raise InvalidInput("A moving-average (MAMR) chart needs SUBGROUP_SIZE = the span w, an integer >= 2")
+    if int(w) > appconfig.get_mamr_max_span():
+        raise InvalidInput(f"The moving-average span w = {int(w)} is above the configured maximum {appconfig.get_mamr_max_span()} (APP_CONFIG.MAMR_MAX_SPAN)")
     return int(w)
 
 
 def _method_args(ctype, sigma_method: str | None, chart=None) -> tuple:
     """Extra argument for ctype.limits_for: the chosen sigma method (the first listed is the default). A chart type with no
     selectable methods rejects one."""
+    if ctype.modified:
+        if sigma_method is not None:
+            raise InvalidInput(f"sigma_method is not available for chart type {ctype.code}")
+        return ((chart or {}).get("_USL"), (chart or {}).get("_LSL"), (chart or {}).get("_DELTA", 0.01), (chart or {}).get("_ALPHA", 0.00135))
     if ctype.uses_span:
         if sigma_method is not None:
             raise InvalidInput(f"sigma_method is not available for chart type {ctype.code}")
@@ -112,7 +127,7 @@ def _method_args(ctype, sigma_method: str | None, chart=None) -> tuple:
 
 def _rule_plan(chart, ctype, custom):
     """The chart's rule set, except that I_OVERALL runs only 'beyond_limit' (zone and run rules assume independence)."""
-    if ctype.overall_limits:
+    if ctype.overall_limits or ctype.modified:
         return rules.CUSTOM, [{"rule_code": "beyond_limit", "enabled": True, "params": None}]
     return chart["RULE_SET"], custom
 
@@ -159,6 +174,7 @@ async def compute_baseline_limits(chart_id: int, sigma_method: str | None = None
         pts = None
     elif ctype.d_chart:
         from app.spc.charts_attribute import demerit_d_chart as _dc
+        await _assert_weights_not_split(chart, b_from, b_to)
         f, counts, weights, _q = await _demerit_inputs(chart, b_from.to_pydatetime(), b_to.to_pydatetime())
         if len(f) == 0:
             raise InsufficientData(0, 1)
@@ -334,16 +350,39 @@ async def freeze_limits(chart_id: int, locked_by: str, sigma_method: str | None 
 
 
 async def store_limits(chart_id: int, bl: Baseline, locked_by: str, limit_source: str = LIMIT_SOURCE_BASELINE, valid_from: datetime | None = None) -> Outcome:
+    if limit_source not in LIMIT_SOURCES:
+        raise ValueError(f"LIMIT_SOURCE must be one of {LIMIT_SOURCES}, got {limit_source!r}")
     lim, m, b_from, b_to = bl.lim, bl.m, bl.b_from, bl.b_to
     res = await repo.insert_limits(
         chart_id=chart_id, cl=lim.cl, ucl=lim.ucl, lcl=lim.lcl, sigma=lim.sigma, sigma_method=lim.sigma_method,
         n_points=lim.n_points, limit_source=limit_source, valid_from=valid_from or b_to.to_pydatetime(), valid_to=None,
         locked_by=locked_by, locked_at=datetime.now(timezone.utc), constants_version=CONSTANTS_VERSION,
         source_query_id=m.measurements_query_id, baseline_from=b_from.to_pydatetime(), baseline_to=b_to.to_pydatetime(),
+        only_if_none_open=(limit_source == LIMIT_SOURCE_BASELINE and valid_from is None),
     )
+    if res.limit_id is None:                         # a concurrent freeze got there first
+        raise PreconditionFailed("LIMITS_ALREADY_FROZEN", "This chart already has an open-ended frozen limit row")
     row = (await repo.fetch_limits(chart_id, _WIDE_FROM, _WIDE_TO)).frame
     stored = row[row["LIMIT_ID"] == res.limit_id]
     return Outcome(stored.iloc[0].astype(object).where(stored.iloc[0].notna(), None).to_dict(), res.query_id, m.counts)
+
+
+def check_limit_versions(recs: list[dict]) -> None:
+    """The frozen rows of a chart are consecutive versions: each starts exactly where the previous one ended and only the last may be open-ended.
+    An overlap or a gap raises 409 LIMITS_VERSION_CONFLICT (a point would have two sets of limits, or none)."""
+    rows = sorted(recs, key=lambda r: (pd.Timestamp(r["VALID_FROM"]), int(r["LIMIT_ID"]) if r.get("LIMIT_ID") is not None else 0))
+    for a, b in zip(rows, rows[1:]):
+        a_to = a.get("VALID_TO")
+        if a_to is None or pd.isna(a_to):
+            raise PreconditionFailed("LIMITS_VERSION_CONFLICT", f"limit row {a.get('LIMIT_ID')} is open-ended but limit row {b.get('LIMIT_ID')} starts later: the versions overlap",
+                                     limit_ids=[a.get("LIMIT_ID"), b.get("LIMIT_ID")])
+        a_to, b_from = pd.Timestamp(a_to), pd.Timestamp(b["VALID_FROM"])
+        if b_from < a_to:
+            raise PreconditionFailed("LIMITS_VERSION_CONFLICT", f"limit rows {a.get('LIMIT_ID')} and {b.get('LIMIT_ID')} overlap in time",
+                                     limit_ids=[a.get("LIMIT_ID"), b.get("LIMIT_ID")])
+        if b_from > a_to:
+            raise PreconditionFailed("LIMITS_VERSION_CONFLICT", f"there is a gap between limit rows {a.get('LIMIT_ID')} and {b.get('LIMIT_ID')}",
+                                     limit_ids=[a.get("LIMIT_ID"), b.get("LIMIT_ID")])
 
 
 async def _frozen_limits(chart, ctype, lrows) -> list[SeriesLimit]:
@@ -351,6 +390,7 @@ async def _frozen_limits(chart, ctype, lrows) -> list[SeriesLimit]:
     as sigma_xbar (sbar) is scaled the same way from the baseline's subgroup size, so later subgroups of another size get
     their own limits."""
     recs = lrows.frame.astype(object).where(lrows.frame.notna(), None).to_dict("records")
+    check_limit_versions(recs)
     # Phase II reads the baseline window stored on the frozen row itself (the chart's own window only for rows frozen before it was stored)
     own = [(_ts(r.get("BASELINE_FROM")), _ts(r.get("BASELINE_TO"))) for r in recs if r.get("BASELINE_FROM") is not None and r.get("BASELINE_TO") is not None and not pd.isna(r.get("BASELINE_FROM"))]
     base_win = own[-1] if own else (_ts(chart.get("BASELINE_FROM")), _ts(chart.get("BASELINE_TO")))
@@ -416,9 +456,14 @@ async def _build_mr_series(chart, ctype, chart_id: int, t_from: datetime, t_to: 
     if not limits and len(pts.values) >= 2:        # no frozen row: trial MR chart from the window, no signals
         mb = float(np.mean(np.abs(np.diff(pts.values))))
         limits, mrbars = [SeriesLimit(None, 0.0, 0.0, 0.0, 0.0, "mr", True, None, None)], [mb]
+    breaks = []
+    if len(m.frame):
+        from app.spc.subgroups import is_break_event
+        ev = (await repo.fetch_events(m.frame["MACHINE_ID"].iloc[0], t_from, t_to)).frame
+        breaks = [pd.Timestamp(st) for e, st in zip(ev["EVENT_TYPE"], ev["STARTED_AT"]) if is_break_event(e) and pd.notna(st)]
     if len(pts.values) >= 2:
         points, rows, in_control = await executor.run_light(
-            assemble_mr_series, pts.point_ids, pts.times, pts.values, limits, mrbars, appconfig.get_limit_comparison())
+            assemble_mr_series, pts.point_ids, pts.times, pts.values, limits, mrbars, appconfig.get_limit_comparison(), breaks)
     else:
         points, rows, in_control = [], [], True
     return Outcome({"chart_type": ctype.code, "points": points, "limits": rows, "in_control": in_control, "warnings": []},
@@ -461,7 +506,8 @@ async def _build_within_series(chart, ctype, chart_id: int, t_from: datetime, t_
     else:
         points, rows, in_control = [], [], True
     return Outcome({"chart_type": ctype.code, "panel": "within", "points": points, "limits": rows, "in_control": in_control,
-                    "warnings": [] if tw is None or not tw.approximate else ["APPROXIMATE_UNEQUAL_N"]}, lrows.query_id, m.counts)
+                    "warnings": [] if tw is None or not tw.approximate else ["APPROXIMATE_UNEQUAL_N"],
+                    "reason_code": "SIGMA_W_UNAVAILABLE" if tw is None else None}, lrows.query_id, m.counts)
 
 
 async def variance_components(chart_id: int) -> Outcome:
@@ -529,7 +575,7 @@ async def build_spread_series(chart_id: int, t_from: datetime, t_to: datetime, p
     warnings = ["INADEQUATE_RESOLUTION"] if (ctype.spread_gate == "range" and len(pts.values)
                                               and await _inadequate_resolution(chart, ctype, pts)) else []
     return Outcome({"chart_type": ctype.code, "points": points, "limits": rows, "in_control": in_control,
-                    "warnings": warnings}, lrows.query_id, m.counts)
+                    "warnings": warnings, "n_skipped": int(np.sum(np.asarray(pts.n) < 2)) if len(pts.values) else 0}, lrows.query_id, m.counts)
 
 
 async def _trend_load(chart, ctype, lo: datetime, hi: datetime):
@@ -574,7 +620,7 @@ async def _trend_fit_and_points(chart, ctype, chart_id: int, t_from: datetime, t
     keep = (times >= pd.Timestamp(t_from)).to_numpy()
     points = [p for p, k in zip(points, keep) if k]
     return {"fit": fit, "points": points, "limits": limits, "frozen": frozen, "qid": lrows.query_id, "counts": m.counts,
-            "last_t": int(tia[-1]) if len(tia) else 0}
+            "last_t": int(tia[-1]) if len(tia) else 0, "fit_t_max": int(tia[mask].max()) if mask.any() else 0}
 
 
 async def _build_trend_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime) -> Outcome:
@@ -594,7 +640,9 @@ async def _build_trend_series(chart, ctype, chart_id: int, t_from: datetime, t_t
                     "autocorrelation": None, "sigma_mr": None, "ratio_overall_to_mr": None,
                     "model": {"intercept": fit.intercept, "slope": fit.slope, "s_e": fit.s_e, "n": fit.n,
                               "r_squared": fit.r_squared},
-                    "crossing": {"t_index": t_idx, "limit": lim}}, tp["qid"], tp["counts"])
+                    "crossing": {"t_index": t_idx, "limit": lim,
+                                 "extrapolation_warning": bool(t_idx is not None and t_idx > appconfig.get_trend_extrapolation_multiple() * max(1, tp["fit_t_max"]))}},
+                   tp["qid"], tp["counts"])
 
 
 async def _residual_fit_and_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime, custom=None):
@@ -693,7 +741,7 @@ async def _build_zmr_series(chart, ctype, chart_id: int, t_from: datetime, t_to:
     return Outcome({"points": points, "limits": c["limits"], "chart_type": ctype.code, "spread_in_control": True,
                     "bad_subgroup_ids": [], "warnings": [], "ratio": None, "normality_warning": None, "autocorrelation": None,
                     "sigma_mr": None, "ratio_overall_to_mr": None, "products": _estimate_rows(c["est"]),
-                    "products_missing": c["zr"].missing_baseline}, c["qid"], c["counts"])
+                    "products_missing": c["zr"].missing_baseline, "n_rejected_no_product": c["zr"].n_no_product}, c["qid"], c["counts"])
 
 
 async def _build_zmr_mr_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime) -> Outcome:
@@ -763,11 +811,32 @@ async def _lj_points(chart, ctype, chart_id: int, t_from: datetime, t_to: dateti
     from app.spc.charts_variables import levey_jennings_chart
     m = await load_measurements(chart, t_from, t_to)
     _single_stream(ctype, m.frame)                       # one control level per chart (mixed levels: 400 MIXED_STREAMS)
+    from app.errors import LotIdRequired
+    lot_col = m.frame["LOT_ID"] if "LOT_ID" in m.frame.columns else pd.Series([None] * len(m.frame), dtype="object")
+    if len(m.frame) and (lot_col.isna() | (lot_col.astype(str).str.strip() == "")).any():
+        raise LotIdRequired("Every result of a Levey-Jennings chart needs a control lot id (V_MEASUREMENT.LOT_ID): some results have none")
     pts = ctype.plot_points(m.frame)
     lrows = await repo.fetch_limits(chart_id, t_from, t_to)
     limits = await _frozen_limits(chart, ctype, lrows)
     frozen = bool(limits)
-    if not frozen:                                       # no frozen lot: provisional lines from the window, no signals
+    assigned_lot = None
+    if not frozen and len(m.frame):                      # assigned values of the lot: provisional, labelled lines until 20 results of that lot exist
+        srt = m.frame.sort_values(["MEASURED_AT", "MEASUREMENT_ID"], kind="stable")
+        cur_lot = str(srt["LOT_ID"].iloc[-1])
+        n_lot = int((srt["LOT_ID"].astype(str) == cur_lot).sum())
+        level = srt["PRODUCT_ID"].iloc[-1]
+        cl = (await repo.fetch_control_lots(chart["PARAM_ID"])).frame
+        for _, r in cl.iterrows():
+            if str(r["LOT_ID"]) == cur_lot and (level is None or pd.isna(level) or r["LEVEL_ID"] is None or str(r["LEVEL_ID"]) == str(level)):
+                first = pd.Timestamp(srt.loc[srt["LOT_ID"].astype(str) == cur_lot, "MEASURED_AT"].iloc[0])
+                vf = r["VALID_FROM"]
+                assigned_lot = {"id": cur_lot, "n": n_lot, "mean": float(r["ASSIGNED_MEAN"]), "sd": float(r["ASSIGNED_SD"]),
+                                "valid_from": first if vf is None or pd.isna(vf) else pd.Timestamp(vf)}
+                break
+        if assigned_lot is not None and n_lot < 20:
+            a = assigned_lot
+            limits = [SeriesLimit(None, a["mean"], a["mean"] + 3 * a["sd"], a["mean"] - 3 * a["sd"], a["sd"], "assigned", True, a["valid_from"], None)]
+    if not frozen and not limits:                        # no frozen lot, no assigned values: provisional lines from the window, no signals
         try:
             r = await executor.run_light(levey_jennings_chart, pts.values)
             limits = [SeriesLimit(None, r.mean, r.lines["plus3"], r.lines["minus3"], r.s, "overall", True, None, None)]
@@ -786,6 +855,8 @@ async def _lj_points(chart, ctype, chart_id: int, t_from: datetime, t_to: dateti
         lot = {"control_lot_id": None if last.limit_id is None else str(last.limit_id),
                "valid_from": None if last.valid_from is None else last.valid_from.to_pydatetime()}
         provisional = bool(last.is_trial or last.baseline_is_trial)
+        if last.sigma_method == "assigned" and assigned_lot is not None:             # a lot not yet baselined: lines from its assigned values, labelled
+            lot["control_lot_id"] = assigned_lot["id"]
     return {"points": points, "limits": limits, "frozen": frozen, "qid": lrows.query_id, "counts": m.counts,
             "lines": lines, "lot": lot, "provisional": provisional}
 
@@ -798,8 +869,20 @@ async def _build_lj_series(chart, ctype, chart_id: int, t_from: datetime, t_to: 
                     "provisional": lj["provisional"]}, lj["qid"], lj["counts"])
 
 
+def pred_random_walk_warning(lam) -> bool:
+    """lambda at the upper end of the search range [0.05, 0.95] (near 1): the series behaves like a random walk and the forecast errors are its first differences."""
+    from app.spc.charts_time_weighted import PRED_LAMBDA_BOUNDS
+    return lam is not None and float(lam) >= PRED_LAMBDA_BOUNDS[1] - 0.005
+
+
 async def update_chart_config(chart_id: int, lam: float | None, ewma_l: float | None) -> Outcome:
-    """PUT /charts/{id}/config: set LAMBDA and / or EWMA_L (validated by the request model). Frozen limit rows are untouched."""
+    """PUT /charts/{id}/config: set LAMBDA and / or EWMA_L (validated by the request model). Frozen limit rows are untouched.
+    An EWMA_PRED chart takes lambda only inside its search range [0.05, 0.95] (400 otherwise)."""
+    if lam is not None:
+        from app.spc.charts_time_weighted import PRED_LAMBDA_BOUNDS
+        chart = (await _chart_or_404(chart_id)).row
+        if _chart_type(chart["CHART_TYPE"]).ewma_pred and not PRED_LAMBDA_BOUNDS[0] <= lam <= PRED_LAMBDA_BOUNDS[1]:
+            raise InvalidInput(f"lambda of an EWMA_PRED chart must lie in [{PRED_LAMBDA_BOUNDS[0]}, {PRED_LAMBDA_BOUNDS[1]}], got {lam}")
     res = await repo.update_chart_config(chart_id, lam, ewma_l)
     if res.row is None:
         raise ChartNotFound(chart_id)
@@ -909,7 +992,7 @@ async def _ewma_points(chart, ctype, chart_id: int, t_from: datetime, t_to: date
         last = limits[-1]
         arl = await executor.run_light(ewma_arl0, lam, L)
         ss = ewma_steady_state_limits(last.cl, last.sigma, lam, L)
-        design = {"lambda": lam, "L": L, "mu0": last.cl, "sigma": last.sigma, "arl0": arl, "mu0_source": mu0_src,
+        design = {"lambda": lam, "L": L, "mu0": last.cl, "sigma": last.sigma, "arl0": arl, "mu0_source": mu0_src, "target_source": "target" if mu0_src == "target" else "baseline",
                   "steady_state_ucl": ss.ucl, "steady_state_lcl": ss.lcl, "converged_at_i": ss.converged_at_i,
                   "limit_form": limit_form}
     return {"points": points, "limits": limits, "frozen": frozen, "qid": lrows.query_id, "counts": m.counts, "design": design}
@@ -952,7 +1035,7 @@ async def _shewhart_l(chart_id: int) -> float | None:
 
 
 async def _cusum_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime, view: str = "standard"):
-    from app.spc.charts_time_weighted import (combined_arl0, combined_shewhart_and_cusum, cusum_arl0, shewhart_code, tabular_cusum,
+    from app.spc.charts_time_weighted import (combined_arl0, combined_shewhart_and_cusum, cusum_arl0, cusum_with_fast_initial_response, shewhart_code, tabular_cusum,
                                               v_mask_cusum)
     from app.spc.series import _owners
     from app.spc.subgroups import normalise_event_type
@@ -1001,7 +1084,11 @@ async def _cusum_points(chart, ctype, chart_id: int, t_from: datetime, t_to: dat
             mask = r.mask
             continue
         if Ls is None:
-            r = await executor.run_light(tabular_cusum, pts.values[idx], times.iloc[idx], lim.cl, lim.sigma, k, h, resets)
+            fir = chart.get("FIR_FRACTION")                  # a preview may ask for the head start (fast initial response); a saved chart has none
+            if fir is None:
+                r = await executor.run_light(tabular_cusum, pts.values[idx], times.iloc[idx], lim.cl, lim.sigma, k, h, resets)
+            else:
+                r = (await executor.run_light(cusum_with_fast_initial_response, pts.values[idx], times.iloc[idx], lim.cl, lim.sigma, k, h, float(fir), resets)).cusum
             sh = [None] * len(idx)
             zz = ((pts.values[idx] - lim.cl) / lim.sigma).tolist() if lim.sigma else [None] * len(idx)
         else:                                            # combined scheme: the Shewhart test never touches C+ / C-
@@ -1019,7 +1106,8 @@ async def _cusum_points(chart, ctype, chart_id: int, t_from: datetime, t_to: dat
     for p in range(n):
         sigs = []
         if cols["sg"][p]:
-            sigs.append({"rule_code": "CUSUM", "side": "UPPER" if cols["sg"][p] == "high" else "LOWER", "severity": "high",
+            code = ("CUSUM_HIGH" if cols["sg"][p] == "high" else "CUSUM_LOW") if Ls is not None else "CUSUM"      # the combined scheme has fixed codes
+            sigs.append({"rule_code": code, "side": "UPPER" if cols["sg"][p] == "high" else "LOWER", "severity": "high",
                          "pattern_point_ids": [int(pts.point_ids[p])]})
         if cols["sh"][p]:
             sigs.append({"rule_code": shewhart_code(Ls), "side": "UPPER" if cols["sh"][p] == "high" else "LOWER",
@@ -1038,7 +1126,7 @@ async def _cusum_points(chart, ctype, chart_id: int, t_from: datetime, t_to: dat
         last = limits[-1]
         arl = await executor.run_light(cusum_arl0, k, h)
         design = {"mu0": last.cl, "sigma": last.sigma, "k": k, "h": h, "K": k * last.sigma, "H": h * last.sigma, "arl0": arl,
-                  "mu0_source": mu0_src, "shewhart_L": Ls,
+                  "mu0_source": mu0_src, "target_source": "target" if mu0_src == "target" else "baseline", "shewhart_L": Ls,
                   "arl0_combined": None if Ls is None else await executor.run_light(combined_arl0, k, h, Ls)}
     warnings = ["SHEWHART_L_BELOW_3"] if Ls is not None and Ls < 3 else []      # false alarms rise sharply below 3
     return {"points": points, "limits": limits, "frozen": frozen, "qid": lrows.query_id, "counts": m.counts, "design": design,
@@ -1124,14 +1212,29 @@ async def _pred_points(chart, ctype, chart_id: int, t_from: datetime, t_to: date
     keep = (times >= pd.Timestamp(t_from)).to_numpy()
     points = [p for p, k in zip(points, keep) if k]
     return {"points": points, "limits": limits, "frozen": frozen, "qid": lrows.query_id, "counts": m.counts,
-            "model": {"lambda": lam, "sigma_e": limits[-1].sigma}}
+            "model": {"lambda": lam, "sigma_e": limits[-1].sigma}, "level_z": run.z[-1] if len(run.z) else None}
+
+
+async def _level_alert(chart, e) -> dict | None:
+    """The level-versus-TARGET alert of the moving-centre-line EWMA: slow drift of the smoothed level away from the TARGET is reported here, never as a
+    signal on the forecast-error chart. alert = |level - TARGET| beyond the EWMA steady-state band 3 sigma_e sqrt(lambda / (2 - lambda)). None without a TARGET."""
+    prm = (await repo.fetch_parameter(chart["PARAM_ID"])).row or {}
+    t = prm.get("TARGET")
+    if t is None or pd.isna(t) or e.get("level_z") is None:
+        return None
+    lam, sigma_e = e["model"]["lambda"], e["model"]["sigma_e"]
+    band = 3.0 * sigma_e * float(np.sqrt(lam / (2.0 - lam)))
+    dev = float(e["level_z"]) - float(t)
+    return {"target": float(t), "level": float(e["level_z"]), "deviation": dev, "band": band, "alert": bool(abs(dev) > band)}
 
 
 async def _build_pred_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime, view: str = "standard") -> Outcome:
     e = await _pred_points(chart, ctype, chart_id, t_from, t_to, view)
     return Outcome({"points": e["points"], "limits": e["limits"], "chart_type": ctype.code, "spread_in_control": True,
-                    "bad_subgroup_ids": [], "warnings": [], "ratio": None, "normality_warning": None, "autocorrelation": None,
-                    "sigma_mr": None, "ratio_overall_to_mr": None, "model": e["model"] if view == "moving_cl" else None},
+                    "bad_subgroup_ids": [], "warnings": ["RANDOM_WALK"] if pred_random_walk_warning(chart.get("LAMBDA")) else [], "ratio": None,
+                    "normality_warning": None, "autocorrelation": None,
+                    "sigma_mr": None, "ratio_overall_to_mr": None, "model": e["model"] if view == "moving_cl" else None,
+                    "level_alert": await _level_alert(chart, e)},
                    e["qid"], e["counts"])
 
 
@@ -1215,7 +1318,7 @@ async def _p_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
                "signals": sg[i], "is_excluded": False, "limit_id": None if owner[i] < 0 else limits[owner[i]].limit_id,
                "cl": None if owner[i] < 0 else limits[owner[i]].cl, "subgroup_id": None, "xbar": None} for i in range(k)]
     disp = None
-    if pbar_base is not None and 0.0 < pbar_base < 1.0:
+    if pbar_base is not None and 0.0 < pbar_base < 1.0 and len(bd) >= 20:                 # below 20 samples the limits are trial and no dispersion verdict is given
         dd = dispersion_test(bd, bn, pbar_base)
         disp = None if dd is None else {"chi2": dd.chi2, "df": dd.df, "sigma_z": dd.sigma_z, "verdict": dd.verdict}
     return {"points": points, "limits": limits, "frozen": frozen, "qid": qid, "counts": None, "dispersion": disp, "small": small}
@@ -1308,11 +1411,18 @@ async def _c_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
     lrows = await repo.fetch_limits(chart_id, t_from, t_to)
     limits = await _frozen_limits(chart, ctype, lrows)
     frozen = bool(limits)
-    disp = None
+    disp, disp_test = None, None
     if len(bc):
         try:
             base = c_chart(bc)
             disp = base.dispersion_ratio
+            disp_test = None
+            if len(bc) >= 2 and base.cbar > 0:                 # clustered defects: more variation between units than the Poisson model allows
+                from scipy import stats as _st
+                chi2 = float(np.sum((bc - base.cbar) ** 2) / base.cbar)
+                dfp = len(bc) - 1
+                verdict = ("overdispersed" if chi2 > _st.chi2.ppf(0.975, dfp) else "underdispersed" if chi2 < _st.chi2.ppf(0.025, dfp) else "poisson_ok")
+                disp_test = {"chi2": chi2, "df": dfp, "sigma_z": float(np.sqrt(chi2 / dfp)), "verdict": verdict}
             if not frozen:
                 limits = [SeriesLimit(None, base.cl, base.ucl, base.lcl, float(np.sqrt(base.cbar)), "poisson", True, None, None,
                                       lcl_is_clamped=base.lcl_is_clamped)]
@@ -1350,14 +1460,14 @@ async def _c_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
                "is_excluded": False, "limit_id": None if owner[i] < 0 else limits[owner[i]].limit_id,
                "cl": None if owner[i] < 0 else limits[owner[i]].cl, "ucl": None if owner[i] < 0 else limits[owner[i]].ucl,
                "lcl": None if owner[i] < 0 else limits[owner[i]].lcl, "subgroup_id": None, "xbar": None} for i in range(k)]
-    return {"points": points, "limits": limits, "frozen": frozen, "qid": qid, "counts": None, "small": small, "dispersion_ratio": disp}
+    return {"points": points, "limits": limits, "frozen": frozen, "qid": qid, "counts": None, "small": small, "dispersion_ratio": disp, "dispersion_test": disp_test}
 
 
 async def _build_c_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime) -> Outcome:
     e = await _c_points(chart, ctype, chart_id, t_from, t_to)
     return Outcome({"points": e["points"], "limits": e["limits"], "chart_type": ctype.code, "spread_in_control": True,
                     "bad_subgroup_ids": [], "warnings": [], "ratio": None, "normality_warning": None, "autocorrelation": None,
-                    "sigma_mr": None, "ratio_overall_to_mr": None, "dispersion": None, "small_count": e["small"],
+                    "sigma_mr": None, "ratio_overall_to_mr": None, "dispersion": e.get("dispersion_test"), "small_count": e["small"],
                     "dispersion_ratio": e["dispersion_ratio"]}, e["qid"], None)
 
 
@@ -1415,15 +1525,20 @@ async def _u_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
                "lcl": lc[i], "z": zz[i], "z_reason_code": None if zz[i] is not None else "NO_LIMITS", "signals": sg[i],
                "is_excluded": False, "limit_id": None if owner[i] < 0 else limits[owner[i]].limit_id,
                "cl": None if owner[i] < 0 else limits[owner[i]].cl, "subgroup_id": None, "xbar": None} for i in range(k)]
-    return {"points": points, "limits": limits, "frozen": frozen, "qid": qid, "counts": None, "dispersion": disp}
+    exp = [limits[owner[i]].cl * float(u[i]) for i in range(k) if owner[i] >= 0 and limits[owner[i]].cl is not None]
+    small = bool(exp and min(exp) < 5.0)                  # expected count per sample below 5: the normal limits are rough, exact (Poisson) limits are recommended
+    rare = bool(exp and min(exp) < 1.0)                   # below 1: a rare event, a U chart cannot work (G or T chart)
+    return {"points": points, "limits": limits, "frozen": frozen, "qid": qid, "counts": None, "dispersion": disp, "small": small, "rare": rare}
 
 
 async def _build_u_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime) -> Outcome:
     e = await _u_points(chart, ctype, chart_id, t_from, t_to)
     warnings = ["USE_LANEY_U"] if e["dispersion"] and e["dispersion"]["verdict"] == "overdispersed" else []
+    if e.get("rare"):
+        warnings.append("RARE_EVENT_USE_G_OR_T_CHART")
     return Outcome({"points": e["points"], "limits": e["limits"], "chart_type": ctype.code, "spread_in_control": True,
                     "bad_subgroup_ids": [], "warnings": warnings, "ratio": None, "normality_warning": None, "autocorrelation": None,
-                    "sigma_mr": None, "ratio_overall_to_mr": None, "dispersion": e["dispersion"]}, e["qid"], None)
+                    "sigma_mr": None, "ratio_overall_to_mr": None, "dispersion": e["dispersion"], "small_count": e.get("small")}, e["qid"], None)
 
 
 async def _laney_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime):
@@ -1648,7 +1763,8 @@ async def _g_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
 async def _build_g_series(chart, ctype, chart_id: int, t_from: datetime, t_to: datetime, limit_form: str = "probability") -> Outcome:
     e = await _g_points(chart, ctype, chart_id, t_from, t_to, limit_form)
     return Outcome({"points": e["points"], "limits": e["limits"], "chart_type": ctype.code, "spread_in_control": True,
-                    "bad_subgroup_ids": [], "warnings": [], "ratio": None, "normality_warning": None, "autocorrelation": None,
+                    "bad_subgroup_ids": [], "warnings": ["THREE_SIGMA_FALSE_ALARM_ABOUT_1_8_PCT"] if limit_form == "three_sigma" else [], "ratio": None,
+                    "normality_warning": None, "autocorrelation": None,
                     "sigma_mr": None, "ratio_overall_to_mr": None, "open_gap": e["open_gap"]}, e["qid"], None)
 
 
@@ -1787,6 +1903,23 @@ async def _build_ccc_series(chart, ctype, chart_id: int, t_from: datetime, t_to:
                     "ratio_overall_to_mr": None, "open_count": open_count}, lrows.query_id, None)
 
 
+async def _assert_weights_not_split(chart, b_from, b_to) -> None:
+    """A baseline that spans the moment a class weight changed mixes two weightings: 409 BASELINE_SPLIT_REQUIRED (the baseline must start after the change)."""
+    import json as _json
+    if b_from is None or b_to is None:
+        return
+    fr = (await repo.fetch_audit_by_action("DEFECT_CLASSES_CHANGED")).frame
+    for _, r in fr.iterrows():
+        if str(r["ENTITY_TYPE"]) != "PARAMETER" or str(r["ENTITY_ID"]) != str(chart["PARAM_ID"]):
+            continue
+        det = r["DETAILS"]
+        det = _json.loads(det) if isinstance(det, str) else (det or {})
+        eff = pd.Timestamp(det.get("effective_from") or r["EVENT_AT"])
+        if b_from < eff <= b_to:
+            raise PreconditionFailed("BASELINE_SPLIT_REQUIRED", f"The defect-class weights changed at {eff.isoformat()} inside the baseline window: use a baseline that starts after the change",
+                                     effective_from=eff.isoformat())
+
+
 async def _demerit_inputs(chart, lo: datetime, hi: datetime):
     """(inspections, {class name: counts aligned to the inspections}, {class name: weight}, query id). Inspections are validated as for the C
     chart (DEFECTS is not used here: the per-class counts are). A class missing for an inspection counts 0; a count row of a class that is
@@ -1826,6 +1959,7 @@ async def _d_points(chart, ctype, chart_id: int, t_from: datetime, t_to: datetim
     b_from, b_to = _ts(chart.get("BASELINE_FROM")), _ts(chart.get("BASELINE_TO"))
     bcounts, bn = counts, n
     if b_from is not None and b_to is not None:
+        await _assert_weights_not_split(chart, b_from, b_to)
         bf, bcounts, _w, _q = await _demerit_inputs(chart, b_from.to_pydatetime(), b_to.to_pydatetime())
         bn = bf["SAMPLE_SIZE"].to_numpy(dtype="float64")
     lrows = await repo.fetch_limits(chart_id, t_from, t_to)
@@ -1910,8 +2044,8 @@ async def _build_t_series(chart, ctype, chart_id: int, t_from: datetime, t_to: d
     k = len(ev)
     sg = [[] for _ in range(k)]
     for kk, lim in enumerate(limits):
-        lim.cl_time, lim.ucl_time, lim.lcl_time = (float(t_back_transform(lim.cl)), float(t_back_transform(lim.ucl)),
-                                                    float(t_back_transform(max(lim.lcl, 0.0))))
+        lim.cl_time, lim.ucl_time, lim.lcl_time = (None if np.isnan(v) else float(v) for v in
+                                                    (t_back_transform(lim.cl), t_back_transform(lim.ucl), t_back_transform(max(lim.lcl, 0.0))))
         lim.lcl_is_clamped, lim.transform = bool(lim.lcl <= 0.0), "t^(1/3.6)"
         if lim.is_trial or lim.baseline_is_trial:
             continue
@@ -1939,8 +2073,10 @@ async def _build_t_series(chart, ctype, chart_id: int, t_from: datetime, t_to: d
         since = float((pd.Timestamp(t_to) - times.iloc[-1]).total_seconds() / secs)
         open_interval = {"time_since_last": since, "above_ucl": bool(since > last.ucl_time)}
     dup = [p["event_id"] for p in points if p["raw_value"] == 0.0]
+    from app.spc.charts_attribute import exponential_fit_warning
+    warnings = (["POSSIBLE_DUPLICATE_EVENT"] if dup else []) + (["NOT_EXPONENTIAL"] if exponential_fit_warning(base_gaps) else [])         + (["OVERFLOW_BACK_TRANSFORM"] if any(l.ucl_time is None for l in limits) else [])
     return Outcome({"points": points, "limits": limits, "chart_type": ctype.code, "spread_in_control": True, "bad_subgroup_ids": [],
-                    "warnings": ["POSSIBLE_DUPLICATE_EVENT"] if dup else [], "ratio": None, "normality_warning": None,
+                    "warnings": warnings, "ratio": None, "normality_warning": None,
                     "autocorrelation": None, "sigma_mr": None, "ratio_overall_to_mr": None, "open_interval": open_interval},
                    lrows.query_id, None)
 
@@ -2062,7 +2198,8 @@ async def build_series(chart_id: int, t_from: datetime, t_to: datetime, sigma_me
     if ctype.probability_limits:        # S^2 chart: chi-square limits per point, beyond_limit only, no z
         points = await executor.run_light(assemble_s2_series, pts.point_ids, pts.subgroup_ids, pts.times, pts.values,
                                           pts.n, limits, appconfig.get_limit_comparison()) if len(pts.values) else []
-        from app.spc.charts_variables import S2_ALPHA, normality_warning
+        from app.spc.charts_variables import normality_warning
+        S2_ALPHA = appconfig.get_s2_alpha()
         for l in limits:
             l.alpha, l.df = S2_ALPHA, (float(pts.n[0] - 1) if len(pts.n) else None)
         b_from, b_to = _ts(chart.get("BASELINE_FROM")), _ts(chart.get("BASELINE_TO"))
@@ -2088,11 +2225,13 @@ async def build_series(chart_id: int, t_from: datetime, t_to: datetime, sigma_me
         appconfig.get_limit_comparison(), excluded,
         pts.n, pts.subgroup_ids, pts.s,
     )
-    in_control, bad_ids, warnings, ratio = True, [], [], None
+    in_control, bad_ids, warnings, ratio, ratio_reason = True, [], [], None, None
+    suspect = []
     if ctype.range_flag and len(pts.values):    # midrange chart: flag, do not block
         _, flagged = await executor.run_light(spread_gate, pts.times, pts.r, pts.n, limits, appconfig.get_limit_comparison(), "range")
         for i in flagged:
             points[i]["range_out_of_control"] = True
+        suspect = [int(pts.subgroup_ids[i]) for i in flagged]
         if flagged:
             warnings.append("RANGE_OUTLIER_IN_SUBGROUP")
     if ctype.spread_gate == "range" and len(pts.values):
@@ -2105,8 +2244,9 @@ async def build_series(chart_id: int, t_from: datetime, t_to: datetime, sigma_me
         if b_from is not None and b_to is not None:
             base = ctype.plot_points((await load_measurements(chart, b_from.to_pydatetime(), b_to.to_pydatetime())).frame)
         try:
-            d = await executor.run_light(between, base.values, base.s, base.n)
+            d = await executor.run_light(between, base.values, base.s, base.n, "mr_of_means", base.r)
             ratio = d.ratio_between_to_within
+            ratio_reason = d.ratio_reason_code
             if d.standard_limits_adequate:
                 warnings.append("STANDARD_LIMITS_ADEQUATE")
             if d.methods_differ:
@@ -2124,7 +2264,8 @@ async def build_series(chart_id: int, t_from: datetime, t_to: datetime, sigma_me
         from app.spc.charts_variables import XBAR_S_ADVICE_ABOVE_N
         if ctype.spread_gate == "range" and int(pts.n[0]) > XBAR_S_ADVICE_ABOVE_N:
             warnings.append("USE_XBAR_S")
-    autocorr, normality, sigma_mr, ratio_o = None, None, None, None
+    autocorr, normality, sigma_mr, ratio_o, trend_check = None, None, None, None, None
+    suspect = suspect if ctype.range_flag else None
     if ctype.individuals:       # I chart: moving ranges, and notices judged on the baseline readings
         from app.spc.charts_variables import autocorrelation_check, readings_normality_warning
         prev = None
@@ -2149,12 +2290,17 @@ async def build_series(chart_id: int, t_from: datetime, t_to: datetime, sigma_me
                     warnings.append("USE_I_MR")
                 if o.runs_test_failed:
                     warnings.append("BASELINE_RUNS_TEST_FAILED")
+                from app.spc.charts_variables import runs_test_median
+                rt = runs_test_median(base)
+                trend_check = {"runs_test_failed": o.runs_test_failed, "z": None if rt is None else float(rt[0]),
+                               "s_inflated": bool(o.runs_test_failed),        # a step change or drift is inside s: the limits are too wide
+                               "note": "s contains the drift or step change: the chart cannot see slow drift" if o.runs_test_failed else None}
             except (InsufficientData, ZeroVariance):
                 pass
     return Outcome({"points": points, "limits": limits, "chart_type": ctype.code, "spread_in_control": in_control,
-                    "bad_subgroup_ids": bad_ids, "warnings": warnings, "ratio": ratio,
+                    "bad_subgroup_ids": bad_ids, "warnings": warnings, "ratio": ratio, "ratio_reason": ratio_reason,
                     "normality_warning": normality, "autocorrelation": autocorr,
-                    "sigma_mr": sigma_mr, "ratio_overall_to_mr": ratio_o}, qid, m.counts)
+                    "sigma_mr": sigma_mr, "ratio_overall_to_mr": ratio_o, "trend_check": trend_check, "suspect_subgroups": suspect}, qid, m.counts)
 
 
 SIDE_TO_API = {"UPPER": "high", "LOWER": "low", None: None}
@@ -2183,22 +2329,40 @@ async def acknowledge_signal(chart_id: int, signal_id: int, user: str, note: str
                     "acknowledged_by": user, "acknowledged_at": at, "acknowledge_note": note}, res.query_id)
 
 
-async def get_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code: str | None) -> Outcome:
-    """Evaluate the window against the frozen limit rows, store the result (replacing the window's old
-    signals in one transaction), then return the stored rows (filtered by rule_code)."""
+_VALUE_RULES = frozenset({"EWMA", "CUSUM", "CUSUM_HIGH", "CUSUM_LOW", "beyond_limit"})
+
+
+def check_rule_applicable(ctype, rule_code: str | None) -> None:
+    """Zone and run rules assume independent normal points: on an EWMA / CUSUM chart (smoothed or cumulative values) only the chart's own
+    decision rule applies. Another rule code raises 400 RULE_NOT_APPLICABLE."""
+    if rule_code is None:
+        return
+    if (ctype.ewma or ctype.cusum or ctype.ewma_pred) and rule_code not in _VALUE_RULES:
+        from app.errors import RuleNotApplicable
+        raise RuleNotApplicable(f"rule {rule_code!r} is a zone / run rule and is never applied to {ctype.code} values (only {sorted(_VALUE_RULES)})")
+
+
+def _not_frozen(chart_id: int) -> PreconditionFailed:
+    return PreconditionFailed("LIMITS_NOT_FROZEN", f"Chart {chart_id} has no frozen limits for this window: freeze limits first; no signals are evaluated or stored")
+
+
+async def evaluate_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code: str | None = None) -> tuple[dict[str, Any], list[dict], PrepareCounts]:
+    """The signals of the window against the frozen limit rows, READ ONLY: nothing is stored. Returns (chart row, signal records, prepare counts)
+    and raises what get_signals raises. `rule_code` is only checked here; the records are never filtered by it."""
     if not t_from < t_to:
         raise InvalidInput("'from' must be before 'to'")
-    if rule_code is not None and rule_code not in rules.RULES:
-        raise InvalidInput(f"unknown rule_code {rule_code!r}")
     chart = (await _chart_or_404(chart_id)).row
     ctype = _chart_type(chart["CHART_TYPE"])
+    check_rule_applicable(ctype, rule_code)
+    if rule_code is not None and rule_code not in rules.RULES:
+        raise InvalidInput(f"unknown rule_code {rule_code!r}")
     if ctype.p_chart or ctype.np_chart or ctype.c_chart or ctype.u_chart or ctype.laney or ctype.zattr or ctype.g_chart or ctype.t_chart or ctype.d_chart or ctype.ccc:
         raise InvalidInput("stored signals are not available for attribute charts yet; the signals are in /series")
     if ctype.zmr:
         from app.spc.series import assemble_zmr_series
         c = await _zmr_context(chart, ctype, chart_id, t_from, t_to)
         if not c["frozen"]:
-            return Outcome([], c["qid"], c["counts"])
+            raise _not_frozen(chart_id)
         pp = c["pts"]
         zp = await executor.run_light(assemble_zmr_series, pp.point_ids, pp.times, pp.values, c["products"], c["zr"],
                                       c["limits"], chart["RULE_SET"], chart["CHART_TYPE"], c["custom"],
@@ -2207,47 +2371,42 @@ async def get_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code
     elif ctype.ewma_pred:
         tp = await _pred_points(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     elif ctype.cusum:
         tp = await _cusum_points(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     elif ctype.ewma:
         tp = await _ewma_points(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     elif ctype.levey:
         tp = await _lj_points(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     elif ctype.zone:
         tp = await _zone_points(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     elif ctype.trend or ctype.residual:
         tp = await (_trend_fit_and_points if ctype.trend else _residual_fit_and_points)(chart, ctype, chart_id, t_from, t_to)
         if not tp["frozen"]:
-            return Outcome([], tp["qid"], tp["counts"])
+            raise _not_frozen(chart_id)
     else:
         tp = None
     if tp is not None:
         records = [{"point_id": p["point_id"], "rule_code": sg["rule_code"], "side": sg["side"], "severity": sg["severity"],
                     "limit_id": p["limit_id"], "pattern_point_ids": sg["pattern_point_ids"]}
                    for p in tp["points"] for sg in p["signals"]]
-        await repo.insert_signals(chart_id, [{**r, "detected_at": datetime.now(timezone.utc)} for r in records],
-                                  window=(chart["PARAM_ID"], t_from, t_to))
-        stored = await repo.fetch_signals(chart_id, chart["PARAM_ID"], t_from, t_to, rule_code)
-        return Outcome(stored.frame.astype(object).where(stored.frame.notna(), None).to_dict("records"),
-                       stored.query_id, tp["counts"])
+        return chart, records, tp["counts"]
     m = await load_measurements(chart, t_from, t_to)
     pts = ctype.plot_points(m.frame)
     if ctype.check is not None:
         ctype.check(pts)
 
     lrows = await repo.fetch_limits(chart_id, t_from, t_to)
-    qid = lrows.query_id
-    if len(lrows.frame) == 0:  # no frozen limits: nothing to evaluate or store
-        return Outcome([], qid, m.counts)
+    if len(lrows.frame) == 0:  # no frozen limits: nothing is evaluated and nothing is stored
+        raise _not_frozen(chart_id)
     limits = await _frozen_limits(chart, ctype, lrows)
 
     custom = None
@@ -2273,6 +2432,13 @@ async def get_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code
         if not (await executor.run_light(spread_gate, pts.times, spread, pts.n, limits, appconfig.get_limit_comparison(),
                                          ctype.spread_gate))[0]:
             records = []
+    return chart, records, m.counts
+
+
+async def get_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code: str | None) -> Outcome:
+    """Evaluate the window against the frozen limit rows, store the result (replacing the window's old
+    signals in one transaction), then return the stored rows (filtered by rule_code)."""
+    chart, records, counts = await evaluate_signals(chart_id, t_from, t_to, rule_code)
     detected_at = datetime.now(timezone.utc)
     await repo.insert_signals(
         chart_id, [{**r, "detected_at": detected_at} for r in records],
@@ -2280,4 +2446,4 @@ async def get_signals(chart_id: int, t_from: datetime, t_to: datetime, rule_code
     )
     stored = await repo.fetch_signals(chart_id, chart["PARAM_ID"], t_from, t_to, rule_code)
     return Outcome(stored.frame.astype(object).where(stored.frame.notna(), None).to_dict("records"),
-                   stored.query_id, m.counts)
+                   stored.query_id, counts)

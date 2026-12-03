@@ -2,6 +2,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Query
 
+from app import appconfig
 from app.errors import InvalidInput
 from app.meta import build_meta
 from app.models import supporting as M
@@ -18,7 +19,7 @@ doe = APIRouter(prefix="/api/v1/doe", tags=["doe"], responses=ERROR_RESPONSES)
 
 
 def _env(model, out):
-    return Envelope(data=model(**out.data), meta=build_meta(out.query_id, None))
+    return Envelope(data=model(**out.data), meta=build_meta(out.query_id, out.counts))
 
 
 def _calc(model, fn, *a):
@@ -30,7 +31,7 @@ def _calc(model, fn, *a):
 
 @sampling.post("/oc-curve", response_model=Envelope[M.OcOut])
 async def post_oc(req: M.OcIn):
-    return _calc(M.OcOut, sp.oc_curve, req.n, req.c, req.lot_size, req.p_max, 101, req.hypergeometric)
+    return _calc(M.OcOut, sp.oc_curve, req.n, req.c, req.lot_size, req.p_max, req.points, req.hypergeometric)
 
 
 @sampling.post("/aoq", response_model=Envelope[M.AoqOut])
@@ -52,21 +53,17 @@ async def post_var_design(req: M.VarDesignIn):
 
 @sampling.post("/sprt/design", response_model=Envelope[M.SprtDesignOut])
 async def post_sprt_design(req: M.SprtDesignIn):
-    return _calc(M.SprtDesignOut, sp.sequential_sampling_sprt, req.p0, req.p1, req.alpha, req.beta)
+    return _calc(M.SprtDesignOut, sp.sequential_sampling_sprt, req.p0, req.p1, req.alpha, req.beta, req.truncation, appconfig.get_sprt_truncation_multiple())
 
 
 @sampling.post("/sprt/evaluate", response_model=Envelope[M.SprtEvalOut])
 async def post_sprt_eval(req: M.SprtEvalIn):
-    try:
-        d = sp.sequential_sampling_sprt(req.design.p0, req.design.p1, req.design.alpha, req.design.beta)
-        return Envelope(data=M.SprtEvalOut(**sp.sprt_evaluate(d, req.results)), meta=build_meta("calc", None))
-    except ValueError as e:
-        raise InvalidInput(str(e)) from None
+    return _env(M.SprtEvalOut, await svc.sprt_evaluate(req))
 
 
 @reliab.post("/weibull/fit", response_model=Envelope[M.WeibullFitOut])
 async def post_weibull_fit(req: M.WeibullFitIn):
-    return _calc(M.WeibullFitOut, sp.weibull_reliability, req.failures, req.suspensions)
+    return _env(M.WeibullFitOut, await svc.weibull_fit(req))
 
 
 @reliab.post("/weibull/evaluate", response_model=Envelope[M.WeibullEvalOut])
@@ -105,3 +102,29 @@ async def post_rsm(req: M.RsmIn):
 @doe.post("/signal-to-noise", response_model=Envelope[M.SnOut])
 async def post_sn(req: M.SnIn):
     return _env(M.SnOut, svc.doe_sn(req))
+
+
+@sampling.post("/plan", response_model=Envelope[M.PlanOut])
+async def post_plan(req: M.PlanIn):
+    """The smallest single attribute plan (n, c) with P_a(AQL) >= 1 - alpha and P_a(LTPD) <= beta. 400 for values outside (0, 1) or AQL >= LTPD; 422 NO_PLAN_FOUND
+    with the closest plan and its risks when none within max_n meets both."""
+    return _calc(M.PlanOut, sp.sampling_plan_search, req.aql, req.ltpd, req.alpha, req.beta, req.lot_size, req.max_n)
+
+
+@doe.post("/design", response_model=Envelope[M.DesignOut])
+async def post_design(req: M.DesignIn):
+    """A full two-level factorial design with a seeded, stored run order. A fraction is refused (generators not supplied); with param_id, an unacceptable gauge study is
+    refused (409 GAUGE_NOT_ACCEPTABLE) and an unknown / expired one adds a warning. Pure computation: nothing is written."""
+    from app.errors import PreconditionFailed
+    if req.fraction is not None:
+        raise InvalidInput("fractional designs are not available yet: they wait for their generators (a full two-level design only)")
+    warnings: list[str] = []
+    if req.param_id is not None:
+        from app.services import logic as lsvc
+        st = (await lsvc.msa_status(req.param_id)).data["status"]
+        if st == "unacceptable":
+            raise PreconditionFailed("GAUGE_NOT_ACCEPTABLE", "The measurement system is not acceptable: run the gauge study first", msa_status=st)
+        if st in ("unknown", "expired"):
+            warnings.append(f"MEASUREMENT_SYSTEM_{st.upper()}")
+    d = sp.full_two_level_design(req.factor_names, req.replicates, req.centre_points, req.seed, req.randomise, appconfig.get_positive_int("DOE_MAX_FACTORS", sp.DOE_MAX_FACTORS_DEFAULT))
+    return Envelope(data=M.DesignOut(**d, warnings=warnings), meta=build_meta("calc", None))

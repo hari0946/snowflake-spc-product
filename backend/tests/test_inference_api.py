@@ -60,7 +60,7 @@ def test_t_tests_and_variance(monkeypatch):
 def test_one_sample_needs_target(monkeypatch):
     f = setup(monkeypatch)
     f.parameter_overrides = {"TARGET": None}
-    assert post("/analysis/t-test/one-sample", {"param_id": 1, "window": WALL}).status_code == 409
+    assert post("/analysis/t-test/one-sample", {"param_id": 1, "window": WALL}).status_code == 400
     assert check(post("/analysis/t-test/one-sample", {"param_id": 1, "window": WALL, "mu0": 10}), M.TTestOut)["mu0"] == 10
 
 

@@ -44,7 +44,7 @@ def test_sheet_truth_tables():
     assert sig("rule_7_in_a_row_on_one_side", [14, 15, 14, 16, 15, 14, 17], cl=13.5) == [(6, "UPPER")]
     assert sig("rule_7_in_a_row_rising_or_falling", [12.1, 12.6, 13.0, 13.5, 14.2, 14.8, 15.5]) == [(6, "UPPER")]
     kw = dict(cl=100, sigma=2, ucl=106, lcl=94)
-    assert sig("rule_2_2s", [104.5, 104.8], **kw) == [(1, "UPPER")] and sig("rule_r_4s", [105, 95], **kw) == [(1, None)]
+    assert sig("rule_2_2s", [104.5, 104.8], **kw) == [(1, "UPPER")] and sig("rule_r_4s", [105, 95], params={"across_runs": True}, **kw) == [(1, None)]
     assert sig("rule_4_1s", [103, 102.5, 103.4, 102.2], **kw) == [(3, "UPPER")]
     assert sig("rule_10_x", [100.4, 101.2, 100.1, 102.0, 100.9, 100.3, 101.5, 100.2, 100.8, 101.1], cl=100) == [(9, "UPPER")]
 

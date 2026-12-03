@@ -27,6 +27,10 @@ class Meta(BaseModel):
     query_id: str  # Snowflake query id (cursor.sfqid) of the last query run for this response
 
 
+class MetaSeeded(Meta):
+    seed: int | None = None            # the permutation seed of a seeded test, so the p-value can be reproduced
+
+
 class ErrorBody(BaseModel):
     code: str
     detail: str

@@ -14,7 +14,7 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
-from app.errors import InsufficientData, ZeroVariance
+from app.errors import BadArgument, InsufficientData, ZeroVariance
 from app.spc import constants
 from app.spc.sigma import estimate_sigma
 from app.spc.basic_stats import pooled_standard_deviation
@@ -51,6 +51,8 @@ class SubgroupsResult:
     subgroups: list[Subgroup]
     n_partial_discarded: int                 # partial subgroups dropped because a break cut them
     n_readings_discarded: int                # the readings in those partial subgroups
+    n_discarded: int = 0                     # same as n_partial_discarded (the guardrail's name)
+    above_constants_table: bool = False      # n > 25: no tabulated d2 / D3 / D4; use the S-based sigma
 
 
 def _ts(t) -> datetime:
@@ -70,6 +72,9 @@ def sequential_subgroups(measurement_ids: Sequence[int], times, values, n: int, 
     t = pd.to_datetime(pd.Series(list(times))).reset_index(drop=True)
     if not (len(x) == len(ids) == len(t)):
         raise ValueError("measurement_ids, times and values must have the same length")
+    order = np.lexsort((np.asarray(ids), t.to_numpy(dtype="datetime64[ns]")))       # time, ties by MEASUREMENT_ID: input order is never trusted
+    if not np.array_equal(order, np.arange(len(order))):
+        x, ids, t = x[order], [ids[i] for i in order], t.iloc[order].reset_index(drop=True)
     if not np.all(np.isfinite(x)):
         raise ValueError("values must be finite (drop NULL/NaN readings first)")
     total = len(x)
@@ -106,7 +111,7 @@ def sequential_subgroups(measurement_ids: Sequence[int], times, values, n: int, 
     if not subgroups:
         raise InsufficientData(longest, n)
     return SubgroupsResult(n, "derived", len(subgroups), total, len(leftover_ids), leftover_ids, subgroups,
-                           discarded_partials, discarded_readings)
+                           discarded_partials, discarded_readings, discarded_partials, n > constants.N_MAX)
 
 
 def recorded_subgroups(measurement_ids: Sequence[int], times, values, keys) -> SubgroupsResult:
@@ -139,6 +144,8 @@ class SubgroupStatPoint:
     r: float | None                  # null when n = 1
     s: float | None                  # null when n = 1
     median: float
+    hollow: bool = False             # shorter than the usual subgroup (a single reading or missing parts): plotted hollow
+    range_not_recommended: bool = False   # n > 10: the range loses efficiency, use S
 
 
 @dataclass(frozen=True)
@@ -176,6 +183,8 @@ def subgroup_mean_range_and_standard_deviation(values, keys, times) -> SubgroupS
             float(np.max(g) - np.min(g)) if n >= 2 else None,
             float(np.sqrt(np.sum(centred ** 2) / (n - 1))) if n >= 2 else None,
             med))
+    modal = int(pd.Series([p.n for p in points]).mode().max())
+    points = [SubgroupStatPoint(p.subgroup_id, p.t, p.n, p.xbar, p.r, p.s, p.median, p.n < modal or p.n == 1, p.n > 10) for p in points]
     return SubgroupStatsResult(points, len({p.n for p in points}) > 1)
 
 
@@ -191,6 +200,7 @@ class CentreResult:
     rbar: float | None             # None for unequal sizes (not a valid basis) and for one-reading subgroups
     sbar: float | None             # equal sizes: mean S_j; unequal: the pooled s_p; None when no S exists
     is_trial: bool                 # k < 20
+    rbar_reason_code: str | None = None   # UNEQUAL_N when R-bar is null because the sizes differ (never a wrong average)
 
 
 def grand_mean_and_average_spread(subgroups) -> CentreResult:
@@ -225,7 +235,7 @@ def grand_mean_and_average_spread(subgroups) -> CentreResult:
             sbar = pooled_standard_deviation(groups).s_pooled
         except InsufficientData:
             sbar = None
-    return CentreResult(k, n, equal_n, xbarbar, rbar, sbar, k < TRIAL_BELOW_K)
+    return CentreResult(k, n, equal_n, xbarbar, rbar, sbar, k < TRIAL_BELOW_K, None if equal_n else "UNEQUAL_N")
 
 
 def d2_n(n: int) -> float:
@@ -251,41 +261,55 @@ def c4_n(n: int) -> float:
     return constants.c4_exact(n)
 
 
-def a2_and_a3(n: int, L: float = 3.0) -> tuple[float, float]:
+L_RANGE = (1.0, 6.0)      # the limit multiplier must lie in this range (configured here, in one place)
+
+
+def _check_multiplier(L) -> float:
+    if isinstance(L, bool) or not isinstance(L, (int, float, np.integer, np.floating)) or not np.isfinite(L) or not L_RANGE[0] <= float(L) <= L_RANGE[1]:
+        raise BadArgument(f"the limit multiplier L must be a finite number between {L_RANGE[0]:g} and {L_RANGE[1]:g}, got {L!r}")
+    return float(L)
+
+
+def a2_and_a3(n: int, L: float = 3.0, version: str | None = None) -> tuple[float, float]:
     """X-bar chart factors that turn R-bar or S-bar into limits for subgroup means:
         A2(n) = L / (d2(n) sqrt(n))     A3(n) = L / (c4(n) sqrt(n))
     with the limit multiplier L = 3 (3-sigma). The factors for L = 3 are the stored table values (the same constants
     version as d2 and c4, built together); any other multiplier is computed as L / (d2 sqrt(n)) and L / (c4 sqrt(n)).
     n outside 2..25 raises ValueError. Unequal subgroup sizes have no single A-factor: limits are then per point from
     sigma. Returns (A2, A3), never rounded."""
-    if not (np.isfinite(L) and L > 0):
-        raise ValueError("the limit multiplier L must be a positive finite number")
+    L = _check_multiplier(L)
+    if version is not None:
+        constants.require_same_version(version, constants.CONSTANTS_VERSION)
+    d2, c4 = constants.d2(n), constants.c4(n)             # validates n and the table values (a corrupt d2 / c4 stops here)
     if float(L) == 3.0:
         return constants.A2(n), constants.A3(n)
-    d2, c4 = constants.d2(n), constants.c4(n)             # validates n
     root_n = float(np.sqrt(n))
     return float(L) / (d2 * root_n), float(L) / (c4 * root_n)
 
 
-def d3_and_d4(n: int) -> tuple[float, float, bool]:
+def d3_and_d4(n: int, version: str | None = None) -> tuple[float, float, bool]:
     """R chart factors for 3-sigma limits on subgroup ranges:
         D3(n) = max(0, 1 - 3 d3(n) / d2(n))     D4(n) = 1 + 3 d3(n) / d2(n)
     D3 is clamped at 0 for n <= 6 (the unclamped value is negative) and positive from n = 7 (0.0757). Returns
     (D3, D4, lcl_is_clamped): lcl_is_clamped is True when D3 is a floor of 0 and not a statistical limit, so rule evaluation
     knows no low-side signal is possible below it. n outside 2..25 raises ValueError. Full precision, same constants
     version as d2 and d3."""
+    if version is not None:
+        constants.require_same_version(version, constants.CONSTANTS_VERSION)      # d2 and d3 come from one version
     d2, d3 = constants.d2(n), constants.d3(n)             # validates n
     unclamped = 1.0 - 3.0 * d3 / d2
     return constants.D3(n), constants.D4(n), bool(unclamped <= 0.0)
 
 
-def b3_and_b4(n: int) -> tuple[float, float, bool]:
+def b3_and_b4(n: int, version: str | None = None) -> tuple[float, float, bool]:
     """S chart factors for 3-sigma limits on subgroup standard deviations:
         B3(n) = max(0, 1 - 3 sqrt(1 - c4(n)^2) / c4(n))     B4(n) = 1 + 3 sqrt(1 - c4(n)^2) / c4(n)
     1 - c4^2 is computed as (1 - c4)(1 + c4) because the direct subtraction cancels for large n. B3 is clamped at 0 for
     n <= 5 and positive from n = 6 (0.0304). Returns (B3, B4, lcl_is_clamped): True when B3 is a floor of 0 and not a
     statistical limit (no low-side signal possible below it). Works for ANY integer n >= 2 (the constants route serves
     n = 2..25); n < 2 or a non-integer raises ValueError. Full precision, same constants version as c4."""
+    if version is not None:
+        constants.require_same_version(version, constants.CONSTANTS_VERSION)      # B3 / B4 and c4 come from one version
     b3, b4, unclamped = constants.b3_b4_exact(n)
     return b3, b4, bool(unclamped <= 0.0)
 
@@ -310,6 +334,7 @@ class SigmaEstimate:
     sigma: float | None
     df: float                        # nominal degrees of freedom; 0.0 when no estimate exists
     reason_code: str | None          # UNEQUAL_N | ZERO_VARIANCE | INSUFFICIENT_DATA | NOT_APPLICABLE
+    hint: str | None = None          # 'pooled' when rbar / sbar cannot be used because the subgroup sizes differ
 
 
 @dataclass(frozen=True)
@@ -340,7 +365,7 @@ def _one_estimate(method: str, values: np.ndarray, groups) -> SigmaEstimate:
 
     # rbar / sbar: a constant subgroup size is required
     if len(set(sizes)) > 1:
-        return SigmaEstimate(method, kind, None, 0.0, "UNEQUAL_N")           # use 'pooled'
+        return SigmaEstimate(method, kind, None, 0.0, "UNEQUAL_N", "pooled")           # use 'pooled'
     n, k = sizes[0], len(sizes)
     if n < 2:
         raise MethodNotApplicable(f"{method} needs subgroups of at least 2 readings (they have {n})")
@@ -432,6 +457,8 @@ def trial_limits_phase_i(point_ids, values, has_cause, limits_fn, max_passes: in
     Status of the final pass: 'rejected' when more than 10 % of the points were excluded (checked first); 'unstable' when a
     point is still beyond the limits; otherwise 'clean'. Excluding a point removes it from the series, so the moving
     range bridges the gap. Fewer than 2 points left raises InsufficientData (from the limit function)."""
+    if not 1 <= max_passes <= PHASE_I_MAX_PASSES:
+        raise ValueError(f"Phase I allows at most {PHASE_I_MAX_PASSES} passes")
     ids = [int(i) for i in point_ids]
     x = np.asarray(values, dtype="float64")
     cause = np.asarray(has_cause, dtype=bool)
@@ -494,6 +521,8 @@ class VariableLimitsResult:
     n: list[int]
     size_ratio: float          # max n / min n
     suggest_standardised: bool # size_ratio > 2
+    hollow: list[bool] | None = None   # per subgroup: True for a one-reading subgroup (widest limits, no weight in s_p)
+    hint: str | None = None            # 'use the standardised chart' when the sizes differ by more than a factor of 2
 
 
 SIZE_RATIO_LIMIT = 2.0
@@ -512,8 +541,10 @@ def limits_for_variable_subgroup_sizes(n, xbar, s, k: float = 3.0) -> VariableLi
         raise ValueError("n, xbar and s must be 1-D with the same length")
     if len(sizes) == 0:
         raise InsufficientData(0, 1)
-    if np.any(sizes < 1) or not np.all(np.isfinite(means)):
-        raise ValueError("n must be >= 1 and xbar finite")
+    if np.any(sizes < 1):
+        raise BadArgument(f"subgroup size at index {int(np.flatnonzero(sizes < 1)[0])} must be a whole number >= 1")
+    if not np.all(np.isfinite(means)):
+        raise BadArgument("xbar must be finite")
     many = sizes >= 2
     dof = int(np.sum(sizes[many] - 1))
     if dof < 1:
@@ -529,4 +560,5 @@ def limits_for_variable_subgroup_sizes(n, xbar, s, k: float = 3.0) -> VariableLi
     half = k * sigma / np.sqrt(sizes.astype("float64"))
     ratio = float(sizes.max() / sizes.min())
     return VariableLimitsResult(cl, s_p, d, c4_n(d), sigma, (cl + half).tolist(), (cl - half).tolist(),
-                                sizes.tolist(), ratio, ratio > SIZE_RATIO_LIMIT)
+                                sizes.tolist(), ratio, ratio > SIZE_RATIO_LIMIT, (sizes == 1).tolist(),
+                                "use the standardised chart (XBAR_Z): the subgroup sizes differ by more than a factor of 2" if ratio > SIZE_RATIO_LIMIT else None)

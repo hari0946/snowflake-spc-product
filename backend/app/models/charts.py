@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -25,6 +25,54 @@ class ParameterOut(BaseModel):
     target: float | None
     resolution: float | None
     is_one_sided: bool | None
+    is_control_material: bool | None = None
+    expected_drift: bool | None = None
+    is_customer_critical: bool | None = None
+
+
+class ProductReadingsOut(BaseModel):
+    product_id: str | None          # null: readings without a product (the statistics routes cannot select them)
+    first_at: UtcDatetime
+    last_at: UtcDatetime
+    n_readings: int
+
+
+class ParameterListItemOut(BaseModel):
+    param_id: int
+    machine_id: str | None
+    tag: str | None                 # the readable parameter name
+    uom: str | None
+    products: list[ProductReadingsOut]   # empty when the parameter has no readings
+
+
+class ChartListItemOut(BaseModel):
+    chart_id: int
+    param_id: int
+    tag: str | None
+    machine_id: str | None
+    uom: str | None
+    chart_type: str
+    subgroup_mode: str | None
+    subgroup_size: int | None
+    rule_set: str | None
+    chart_machine_id: str | None      # the chart's own stream, when it has one
+    chart_product_id: str | None
+    is_active: bool | None
+    has_frozen_limits: bool
+    source: Literal["measurements", "inspections", "events"] | None   # what the chart is drawn from; null for a chart type the backend does not know
+    first_at: UtcDatetime | None      # first / last row of that source; null when it has none
+    last_at: UtcDatetime | None
+    n_rows: int
+
+
+class PageResultOut(BaseModel):
+    status: int                      # the HTTP status the result's own route answered
+    body: dict[str, Any]             # that route's answer: {data, meta} or {code, detail, ...}
+
+
+class PageStatisticsOut(BaseModel):
+    group: Literal["quick", "slow"]
+    results: dict[str, PageResultOut]
 
 
 class ChartFields(BaseModel):
@@ -114,6 +162,7 @@ class PointOut(BaseModel):
     n: int | None              # subgroup size (n = 1: widest limits, draw hollow)
     xbar: float | None         # subgroup mean (equals value)
     measurement_id: IdStr | None = None   # I_MR only: equals point_id
+    hollow: bool = False       # subgroup charts: a one-reading subgroup (widest limits) is drawn hollow
     zone: Literal["C", "B", "A", "OUT"] | None = None   # zone charts: band of one sigma; on a boundary the outer zone (display only)
     side: Literal["above", "below", "on"] | None = None  # zone charts: which side of the centre line
     weight: int | None = None           # ZONE only: weight of the point's zone
@@ -165,6 +214,7 @@ class SeriesLimitOut(BaseModel):
     zones: dict[str, float | None] | None = None    # zone charts: {u1, u2, l1, l2}; l1 / l2 null when the LCL is clamped
     sigma: float | None
     sigma_method: str | None
+    sigma_basis: Literal["within", "scatter of midranges"] | None = None   # MIDRANGE only: which sigma the limits use, so the two cannot be mixed
     is_trial: bool
     valid_from: UtcDatetime | None
     valid_to: UtcDatetime | None
@@ -234,6 +284,7 @@ class EwmaDesignOut(BaseModel):
     sigma: float
     arl0: float | None            # in-control ARL of the steady-state design for normal data (Brook-Evans Markov chain)
     mu0_source: Literal["target", "baseline_mean"]
+    target_source: Literal["target", "baseline"] = "target"   # 'baseline' when TARGET is null and the baseline mean is used
     steady_state_ucl: float       # mu0 + L sigma sqrt(lambda / (2 - lambda))
     steady_state_lcl: float
     converged_at_i: int           # from this i the exact limits are within 1 % of the steady-state ones
@@ -249,6 +300,7 @@ class CusumDesignOut(BaseModel):
     H: float                      # decision interval h sigma
     arl0: float | None            # two-sided in-control ARL (Brook-Evans Markov chain)
     mu0_source: Literal["target", "baseline_mean"]
+    target_source: Literal["target", "baseline"] = "target"   # 'baseline' when TARGET is null and the baseline mean is used (flagged)
     shewhart_L: float | None = None       # combined Shewhart-CUSUM: the Shewhart multiplier L_s; null = plain CUSUM
     arl0_combined: float | None = None    # in-control ARL of the combined scheme (null when shewhart_L is null)
 
@@ -287,6 +339,7 @@ class ModelFitOut(BaseModel):
     at_bound: bool
     bound: Literal["lower", "upper"] | None
     recommendation: Literal["I_MR"] | None     # at the lower bound: the data are not positively autocorrelated
+    warnings: list[str] = []                   # RANDOM_WALK when lambda sits at the upper end (near 1)
 
 
 class MovingClModelOut(BaseModel):
@@ -360,6 +413,22 @@ class Ar1ModelOut(BaseModel):
 class SpecCrossingOut(BaseModel):
     t_index: int | None      # first whole t_index at which the fitted line reaches the limit it is heading for
     limit: Literal["USL", "LSL"] | None
+    extrapolation_warning: bool = False   # the crossing lies beyond the configured multiple of the fitted t range: a forecast, not data
+
+
+class LevelAlertOut(BaseModel):
+    target: float
+    level: float          # the smoothed level (EWMA z) at the end of the window
+    deviation: float      # level - target
+    band: float           # 3 sigma_e sqrt(lambda / (2 - lambda))
+    alert: bool           # |deviation| above the band: slow drift away from the TARGET (reported here, not as a signal)
+
+
+class TrendCheckOut(BaseModel):
+    runs_test_failed: bool | None   # Wald-Wolfowitz runs test about the median on the baseline; null when not testable
+    z: float | None
+    s_inflated: bool                # a step change or drift sits inside s, so the overall-sigma limits are too wide
+    note: str | None = None
 
 
 class AutocorrelationOut(BaseModel):
@@ -374,7 +443,7 @@ class AutocorrelationOut(BaseModel):
 class SeriesOut(BaseModel):
     chart_type: str
     spread_chart_in_control: bool         # true when the chart type has no range chart
-    interpretation_blocked: bool          # = not spread_chart_in_control: the points' signals are then empty
+    interpretation_blocked: bool | None   # = not spread_chart_in_control: the points' signals are then empty; null with a reason when no spread limits exist
     interpretation_blocked_reason: str | None   # RANGE_OUT_OF_CONTROL
     blocked_reason: str | None = None           # the same value under the logic-sheet name
     spec_lines: dict[str, float | None] | None = None   # {lsl, usl, target} on charts of individual values; null on charts of subgroup statistics
@@ -401,9 +470,14 @@ class SeriesOut(BaseModel):
     model: TrendModelOut | Ar1ModelOut | MovingClModelOut | None = None                  # TREND only: the OLS line fitted on the baseline
     projected_spec_crossing: SpecCrossingOut | None = None   # TREND only
     sigma_mr: float | None = None                       # I_OVERALL only: MR_bar / d2(2) of the baseline
+    n_rejected_no_product: int | None = None            # ZMR only: readings with a NULL product_id (rejected, never standardised)
+    level_alert: LevelAlertOut | None = None             # EWMA_PRED only: level versus TARGET (null without a TARGET)
+    suspect_subgroups: list[int] | None = None           # MIDRANGE only: subgroups whose range is above the R-chart UCL (a range outlier skews the midrange)
+    trend_check: TrendCheckOut | None = None            # I_OVERALL only: the mandatory drift / step check that goes with overall-sigma limits
     ratio_overall_to_mr: float | None = None            # I_OVERALL only: s / sigma_mr; < 1.2 adds warning USE_I_MR
     normality_warning: bool | None        # I_MR and S2 charts: baseline readings fail Shapiro-Wilk (p < 0.05); null otherwise
     ratio_between_to_within: float | None # XBAR_BETWEEN only: sigma between subgroups / sigma of a mean from within-subgroup noise
+    ratio_reason_code: str | None = None  # XBAR_BETWEEN: why the ratio is null (UNEQUAL_N | ZERO_VARIANCE | INSUFFICIENT_DATA); the limits are still returned
     points: list[PointOut]
     size_ratio_warning: bool              # largest / smallest subgroup size > 2: suggest the standardised chart
     limit_periods: list[LimitPeriodOut]   # frozen limit rows only (no trial limits)
@@ -463,7 +537,7 @@ class SpreadLimitOut(BaseModel):
     valid_to: UtcDatetime | None
     cl: float
     ucl: float
-    lcl: float
+    lcl: float = Field(ge=0)   # a spread limit is never negative
     sigma: float            # sigma hat = R_bar / d2(n), held fixed
     lcl_is_clamped: bool    # LCL = 0 is a floor, not a statistical limit: no low-side signal
     is_trial: bool
@@ -476,6 +550,8 @@ class SpreadSeriesOut(BaseModel):
     points: list[SpreadPointOut]
     limits: list[SpreadLimitOut]
     warnings: list[str]     # INADEQUATE_RESOLUTION
+    n_skipped: int = 0      # subgroups of one reading: no range / S exists, so they are not plotted (never as 0)
+    reason_code: Literal["SIGMA_W_UNAVAILABLE"] | None = None   # THREE_WAY: the within sigma could not be estimated; the panel has no limits and no NaN
 
 
 class VarianceComponentsOut(BaseModel):

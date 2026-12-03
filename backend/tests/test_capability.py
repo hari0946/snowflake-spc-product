@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from app.errors import InsufficientData, PreconditionFailed
+from app.errors import InsufficientData, NonPositiveData, PreconditionFailed
 from app.spc import capability as cap
 from tests.helpers import assert_close
 
@@ -189,7 +189,7 @@ def test_39_box_cox():
     assert [round(float(v), 4) for v in y] == [0.3412, 0.3409, 0.3405, 0.3412]
     assert cap.box_cox([np.e], 0)[0] == pytest.approx(1.0) and np.all(np.diff(cap.box_cox([8, 10, 19, 20], -2.93)) > 0)
     assert stats.shapiro(E).pvalue == pytest.approx(0.015, abs=2e-3) and stats.shapiro(cap.box_cox(E, -2.93)).pvalue == pytest.approx(0.88, abs=0.02)
-    with pytest.raises(PreconditionFailed) as e:
+    with pytest.raises(NonPositiveData) as e:
         cap.box_cox_transformation(E + [0], min_n=1)
     assert e.value.code == "NON_POSITIVE_DATA" and e.value.extra["n_offending"] == 1
     assert cap.box_cox_transformation(E + [0], shift=1.0, min_n=1)["shift"] == 1.0

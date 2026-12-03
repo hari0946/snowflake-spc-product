@@ -31,7 +31,8 @@ def test_111_rule_2():
     assert run("R2_2OF3_2S", [2.3, 2.6, 0.4]) == [(1, "UPPER")]
     assert run("R2_2OF3_2S", [2.0, 2.0, 2.0]) == []
     assert run("R2_2OF3_2S", [-2.5, 0.0, -2.2]) == [(2, "LOWER")]
-    assert run("R2_2OF3_2S", [2.5, 2.5]) == [(1, "UPPER")]                      # a window at the start holds the points available so far
+    assert run("R2_2OF3_2S", [2.5, 2.5]) == []                                  # fewer points than the window in the limit period: not evaluable (guardrail 176.2)
+    assert run("R2_2OF3_2S", [2.5, 2.5, 0.0]) == [(1, "UPPER")]                 # with the window available, a start window holds the points so far
 
 
 def test_112_rule_3():
@@ -90,9 +91,13 @@ def test_121_to_125_westgard():
     assert run("WG_1_3S", [107], **kw) == [(0, "UPPER")] and run("WG_1_3S", [106.0], **kw) == [] and run("WG_1_3S", [93.9], **kw) == [(0, "LOWER")]
     assert run("WG_2_2S", [104.5, 104.8], **kw) == [(1, "UPPER")]
     assert run("WG_2_2S", [104.5, 95.0], **kw) == [] and run("WG_2_2S", [104.5, 104.0], **kw) == []
-    assert run("WG_R_4S", [105, 95], **kw) == [(1, None)] and run("WG_R_4S", [95, 105], **kw) == [(1, None)]
-    assert run("WG_R_4S", [107, 98.4], **kw) == [] and run("WG_R_4S", [104, 96], **kw) == []
-    assert run("WG_R_4S", [105, 100, 95], **kw) == []                                                  # not adjacent: the across-run form pairs neighbours only
+    ac = {"across_runs": True}
+    assert run("WG_R_4S", [105, 95], params=ac, **kw) == [(1, None)] and run("WG_R_4S", [95, 105], params=ac, **kw) == [(1, None)]
+    assert run("WG_R_4S", [107, 98.4], params=ac, **kw) == [] and run("WG_R_4S", [104, 96], params=ac, **kw) == []
+    assert run("WG_R_4S", [105, 100, 95], params=ac, **kw) == []                                       # not adjacent: the across-run form pairs neighbours only
+    with pytest.raises(Exception) as bad:                                                               # within one run by default: a run id is required
+        run("WG_R_4S", [105, 95], **kw)
+    assert bad.value.status_code == 400
     assert run("WG_R_4S", [105, 100, 95], params={"run_ids": [1, 2, 1]}, **kw) == [(2, None)]
     assert run("WG_R_4S", [105, 95, 100], params={"run_ids": [1, 2, 2]}, **kw) == []
     assert run("WG_4_1S", [103, 102.5, 103.4, 102.2], **kw) == [(3, "UPPER")]
@@ -173,10 +178,10 @@ def test_rule_sets_and_conflicts():
     for pair in (["R4_RUN_8", "R5_RUN_9"], ["AIAG_RUN_7", "R4_RUN_8"], ["R6_TREND_6", "AIAG_TREND_7"]):
         with pytest.raises(InvalidInput) as e:
             R.evaluate([0.0], 0, 1, R.CUSTOM, custom_rules=[{"rule_code": c} for c in pair])
-        assert e.value.code == "RULE_CONFLICT"
+        assert e.value.code == "RULE_CONFLICT" and e.value.status_code == 409
     with pytest.raises(InvalidInput) as e:
         R.evaluate([0.0] * 9, 0, 1, R.CUSTOM, chart_type="EWMA", custom_rules=[{"rule_code": "R5_RUN_9"}])
-    assert e.value.code == "RULE_NOT_ALLOWED_FOR_CHART_TYPE"
+    assert e.value.code == "RULE_NOT_APPLICABLE"
     assert R.evaluate([3.5] + [0.1] * 12, 0, 1, "WE", chart_type="EWMA")[0]["rule_code"] == "beyond_limit"           # named sets skip rules that do not fit
     assert {s["rule_code"] for s in R.evaluate([0.5] * 9 + [3.5], 0, 1, "WE", chart_type="XBAR_R")} == {"R4_RUN_8", "beyond_limit"}
     ev = R.evaluate([2.5, 2.4, 2.6], 0, 1, "WE")

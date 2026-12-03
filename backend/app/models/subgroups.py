@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.schemas import UtcDatetime
 
@@ -22,6 +22,8 @@ class SubgroupsOut(BaseModel):
     subgroups: list[SubgroupOut]
     n_partial_discarded: int                  # partial subgroups dropped because a changeover / tool change cut them
     n_readings_discarded: int                 # the readings in those partial subgroups
+    n_discarded: int = 0                      # = n_partial_discarded
+    above_constants_table: bool = False       # n > 25: the constants table stops there, use the S-based sigma
 
 
 class SubgroupStatPointOut(BaseModel):
@@ -32,6 +34,8 @@ class SubgroupStatPointOut(BaseModel):
     r: float | None                   # null when n = 1 (absent from the R chart)
     s: float | None                   # null when n = 1 (absent from the S chart)
     median: float
+    hollow: bool = False              # shorter than the usual subgroup (n = 1 or missing parts): plotted hollow
+    range_not_recommended: bool = False   # n > 10: use S instead of R
 
 
 class SubgroupStatsOut(BaseModel):
@@ -47,6 +51,7 @@ class CentreOut(BaseModel):
     rbar: float | None                # null for unequal sizes
     sbar: float | None                # mean S_j for equal sizes; the pooled s_p for unequal sizes
     is_trial: bool                    # k < 20
+    rbar_reason_code: Literal["UNEQUAL_N"] | None = None   # why rbar is null
 
 
 class ConstantsOut(BaseModel):
@@ -57,10 +62,10 @@ class ConstantsOut(BaseModel):
     c4: float
     A2: float
     A3: float
-    D3: float
+    D3: float = Field(ge=0)           # never negative: a floor of 0
     D4: float
     lcl_is_clamped: bool              # D3 is a floor of 0 (n <= 6), not a statistical limit: no low-side signal below it
-    B3: float
+    B3: float = Field(ge=0)           # never negative: a floor of 0
     B4: float
     s_lcl_is_clamped: bool            # B3 is a floor of 0 (n <= 5), not a statistical limit (S chart)
     E2: float
@@ -79,6 +84,7 @@ class SigmaEstimateOut(BaseModel):
     sigma: float | None
     df: float                          # nominal degrees of freedom (0.0 when there is no estimate)
     reason_code: str | None            # UNEQUAL_N | ZERO_VARIANCE | INSUFFICIENT_DATA | NOT_APPLICABLE
+    hint: str | None = None            # 'pooled' when the sizes differ and rbar / sbar are therefore not available
 
 
 class SigmaOut(BaseModel):

@@ -127,7 +127,7 @@ def test_series_points_model_and_crossing(monkeypatch):
     assert all(x["signals"] == [] for x in p[:10])
     assert [s["rule_code"] for s in p[11]["signals"] if s["rule_code"] == "beyond_limit"] == ["beyond_limit"]             # 6.8 > fitted(12) 6.5771 + 0.0919
     assert [s["rule_code"] for s in p[10]["signals"]] == []                           # 6.5 residual 0.0667 < 0.0919
-    assert d["projected_spec_crossing"] == {"t_index": 29, "limit": "USL"}
+    assert d["projected_spec_crossing"] == {"t_index": 29, "limit": "USL", "extrapolation_warning": True}      # 29 > 2 x the fitted t range (1..10)
     assert d["limits"][0]["sigma_method"] == "trend_se"
 
 

@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.schemas import UtcDatetime
 
@@ -33,3 +33,53 @@ class ExclusionListItem(BaseModel):
     event_id: int | None
     excluded_by: str | None
     excluded_at: UtcDatetime | None
+
+
+class CorrectionIn(BaseModel):
+    value: float                       # the corrected (new) reading; the original is kept in CTRL_MEASUREMENT_CORRECTION and in the audit table
+    reason: str | None = None          # at least 10 characters (400 REASON_REQUIRED otherwise)
+
+
+class CorrectionOut(BaseModel):
+    measurement_id: int
+    original_value: float
+    value: float
+    reason: str
+    corrected_by: str
+    corrected_at: UtcDatetime
+    baseline_notices: int = 0
+    audit: dict | None = None
+
+
+class EventIn(BaseModel):
+    machine_id: str
+    event_type: str                    # e.g. CORRECTIVE_ACTION, CHANGEOVER, TOOL_CHANGE: the types that restart or split a chart
+    started_at: UtcDatetime
+    ended_at: UtcDatetime | None = None
+    reason: str                        # at least 10 characters (400 REASON_REQUIRED otherwise); stored as FACT_EVENT.NOTE
+
+
+class EventOut(BaseModel):
+    event_id: int
+    machine_id: str
+    event_type: str
+    started_at: UtcDatetime
+    ended_at: UtcDatetime | None = None
+    reason: str
+    recorded_by: str
+    audit: dict | None = None          # the audit entry written for this action
+
+
+class BulkExclusionIn(BaseModel):
+    measurement_ids: list[int] = Field(min_length=2, max_length=1000)
+    code: str
+    reason: str
+    event_id: int
+
+
+class BulkExclusionOut(BaseModel):
+    n_excluded: int
+    event_id: int
+    code: str
+    measurement_ids: list[int]
+    signals_withdrawn: int

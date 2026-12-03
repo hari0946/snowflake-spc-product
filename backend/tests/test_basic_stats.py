@@ -39,8 +39,8 @@ def test_identical_readings():
     assert_close(mean([4.2] * 7), 4.2, TOL)
 
 
-def test_rounded_to_six_decimals_and_float64_precision():
-    assert mean([0.1, 0.2, 0.4]) == 0.233333
+def test_full_precision_float64():
+    assert_close(mean([0.1, 0.2, 0.4]), 0.2333333333333333, 1e-15)  # not rounded (quality gate 1.3)
     assert_close(mean([1e9 + 0.5, 1e9 - 0.5, 1e9]), 1e9, TOL)
     assert_close(mean(np.full(100_000, 0.1)), 0.1, TOL)
 

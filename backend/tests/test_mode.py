@@ -106,7 +106,7 @@ def test_route_sample_a(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert d == {"n": 10, "modes": [12.0, 13.0, 14.0, 15.0], "mode_count": 2, "mode_share": 0.2, "n_distinct": 6,
-                 "is_multimodal": True, "display_mode": 12.0, "tie_rule": "smallest", "hint": None}
+                 "is_multimodal": True, "display_mode": 12.0, "tie_rule": "smallest", "ties_truncated": False, "hint": None}
     assert m["n_used"] == 10
 
 
@@ -114,14 +114,14 @@ def test_route_all_distinct_is_not_an_error(monkeypatch):
     r, _ = get(monkeypatch, [1, 2, 3])
     assert r.status_code == 200
     assert r.json()["data"] == {"n": 3, "modes": [], "mode_count": 0, "mode_share": 0.0, "n_distinct": 3,
-                                "is_multimodal": False, "display_mode": None, "tie_rule": "smallest", "hint": None}
+                                "is_multimodal": False, "display_mode": None, "tie_rule": "smallest", "ties_truncated": False, "hint": None}
 
 
 def test_route_null_resolution_adds_the_hint(monkeypatch):
     r, _ = get(monkeypatch, SAMPLE_A, RESOLUTION=None)
     d = r.json()["data"]
-    assert d["modes"] == [12.0, 13.0, 14.0, 15.0] and "RESOLUTION is not set" in d["hint"]
-    assert "rarely repeat" in d["hint"]
+    assert d["modes"] == [12.0, 13.0, 14.0, 15.0] and d["hint"] == "continuous data, mode not meaningful"
+    assert "not meaningful" in d["hint"]
 
 
 def test_route_uses_the_parameter_resolution(monkeypatch):

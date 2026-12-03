@@ -8,11 +8,13 @@ from fastapi.staticfiles import StaticFiles
 from app import executor
 from app.errors import register_error_handlers
 from app.db import repo
-from app.api import logic as logic_api, advisor, basic_stats, capability, charts, distribution_checks, exclusions, inference, health, msa, multivariate, rules as rules_api, run_length, supporting, parameters, readings, readings_csv, subgroups
+from app.api import accounts, logic as logic_api, advisor, basic_stats, capability, charts, distribution_checks, events, exclusions, inference, health, msa, multivariate, previews, rules as rules_api, run_length, supporting, parameters, readings, readings_csv, subgroups
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    from app import appconfig
+    appconfig.validate_startup()                      # fail fast on a setting that would change the numbers
     executor.start_pool()
     yield
     executor.shutdown_pool()
@@ -20,10 +22,26 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="SPC API", version="0.1.0", lifespan=lifespan)
+from app.auth_session import AuthMiddleware   # noqa: E402  every /api request needs a login, except register, login and 'who am I'
+app.add_middleware(AuthMiddleware)
 register_error_handlers(app)
+
+
+from fastapi.responses import JSONResponse as _JSONResponse
+from app.spc.charts_attribute import InvalidCounts as _InvalidCounts
+
+
+@app.exception_handler(_InvalidCounts)
+async def _invalid_counts(_, exc):
+    return _JSONResponse(status_code=400, content={"code": "INVALID_COUNTS", "detail": str(exc)})
 app.include_router(health.router)
+app.include_router(accounts.router)
 app.include_router(readings.router)
 app.include_router(readings_csv.router)
+app.include_router(readings_csv.inspections_router)
+app.include_router(readings_csv.events_router)
+app.include_router(readings_csv.defects_router)
+app.include_router(readings_csv.records_router)
 app.include_router(parameters.router)
 app.include_router(charts.router)
 app.include_router(advisor.router)
@@ -36,7 +54,9 @@ app.include_router(exclusions.router)
 for _r in (logic_api.charts, logic_api.signals, logic_api.lines, logic_api.params, logic_api.calc, logic_api.exceptions):
     app.include_router(_r)
 app.include_router(exclusions.param_router)
+app.include_router(events.router)
 app.include_router(multivariate.router)
+app.include_router(previews.router)
 app.include_router(capability.router)
 app.include_router(capability.quality_router)
 app.include_router(capability.calc_router)

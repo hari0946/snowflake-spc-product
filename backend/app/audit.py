@@ -16,6 +16,9 @@ class Actor:
 
 def get_actor(x_user: str | None = Header(default=None, description="who is acting (recorded in the audit log)"),
               x_role: str | None = Header(default=None)) -> Actor:
+    from app import auth_session
+    if auth_session.auth_enabled() and auth_session.current_user.get() is not None:        # the account behind the request, never a header
+        return Actor(auth_session.current_user.get().email, "account")
     return Actor((x_user or "").strip() or "anonymous", (x_role or "").strip() or "none")
 
 

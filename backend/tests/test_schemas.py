@@ -12,7 +12,8 @@ from pydantic import TypeAdapter
 from app import errors
 from app.db import repo
 from app.main import app
-from app.api import advisor as advisor_api, basic_stats as basic_stats_api, charts, health, parameters, readings, readings_csv as readings_csv_api, subgroups as subgroups_api, exclusions as exclusions_api, multivariate as multivariate_api, capability as capability_api, distribution_checks as dist_api, inference as inference_api, msa as msa_api, run_length as rl_api, supporting as sup_api, rules as rules_route, logic as logic_api
+from app.api import events as events_api, previews as previews_api
+from app.api import accounts as accounts_api, advisor as advisor_api, basic_stats as basic_stats_api, charts, health, parameters, readings, readings_csv as readings_csv_api, subgroups as subgroups_api, exclusions as exclusions_api, multivariate as multivariate_api, capability as capability_api, distribution_checks as dist_api, inference as inference_api, msa as msa_api, run_length as rl_api, supporting as sup_api, rules as rules_route, logic as logic_api
 from tests.fakes import FakeRepo, chart_row
 from tests.fixtures import SAMPLE_A
 from app.models.schemas import ErrorBody, InsufficientDataBody, WindowTooLargeBody
@@ -78,6 +79,55 @@ def _call_series(c):
     return c.get("/api/v1/charts/10/series", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"})
 
 
+REAL_FETCH_MSA = repo.fetch_msa_study
+REAL_FETCH_INSPECTIONS = repo.fetch_inspections
+REAL_FETCH_CHART = repo.fetch_chart       # taken before any fake replaces it
+
+
+def _call_msa_preview(c):
+    from unittest import mock
+    readings = [{"part_no": 1, "operator_id": "A", "trial_no": i + 1, "value": 10.0 + 0.01 * (i % 3), "reference_value": 10.0} for i in range(25)]
+    with mock.patch.object(repo, "fetch_msa_study", REAL_FETCH_MSA):
+        return c.post("/api/v1/msa/studies/preview/bias", json={"param_id": 1, "study_type": "BIAS", "readings": readings})
+
+
+_WIN = {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}
+_ROWS = {"rows": [{"sample_size": 100, "defectives": 4 + i % 3, "defects": 5 + i % 4, "opportunities": 4, "units": 100} for i in range(8)]}
+
+
+def _call_dpmo_preview(c):
+    from unittest import mock
+    with mock.patch.object(repo, "fetch_inspections", REAL_FETCH_INSPECTIONS):      # it answers the typed rows without a database
+        return c.post("/api/v1/quality/preview/dpmo", params={"param_id": 1, **_WIN}, json=_ROWS)
+
+
+def _call_attribute_preview(c):
+    from unittest import mock
+    with mock.patch.object(repo, "fetch_inspections", REAL_FETCH_INSPECTIONS):      # it answers the typed rows without a database
+        return c.post("/api/v1/quality/preview/attribute-capability", params={"param_id": 1, "model": "binomial", **_WIN}, json=_ROWS)
+
+
+def _call_reliability_preview(c):
+    return c.post("/api/v1/assets/M1/reliability-preview", params=_WIN, json={"events": [
+        {"event_type": "BREAKDOWN", "started_at": "2026-01-01T02:00:00", "ended_at": "2026-01-01T03:00:00"},
+        {"event_type": "BREAKDOWN", "started_at": "2026-01-01T09:00:00", "ended_at": "2026-01-01T09:30:00"}]})
+
+
+def _call_rty(c):
+    return c.post("/api/v1/calculators/rolled-throughput-yield", json={"steps": [{"units_in": 100, "first_pass_good": 95}, {"units_in": 95, "first_pass_good": 90}]})
+
+
+def _call_preview(c):
+    from unittest import mock
+    with mock.patch.object(repo, "fetch_chart", REAL_FETCH_CHART):             # it answers the temporary preview chart without a database
+        return _preview_request(c)
+
+
+def _preview_request(c):
+    return c.get("/api/v1/charts/preview/series", params={"param_id": 1, "chart_type": "I_MR", "machine_id": "M1", "from": "2026-01-01T00:00:00Z",
+                                                         "to": "2026-01-02T00:00:00Z"})
+
+
 def _call_signals(c):
     return c.get("/api/v1/charts/10/signals", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"})
 
@@ -85,7 +135,7 @@ def _call_signals(c):
 def _call_recommend(c):
     return c.post("/api/v1/chart-advisor/recommend", json={
         "subject": {"param_id": 1}, "window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"},
-        "intent": "monitor"})
+        "intent": "prioritise"})
 
 
 def _call_mean(c):
@@ -101,6 +151,48 @@ def _call_median(c):
 def _call_upload_csv(c):
     csv = b"MACHINE_ID,TAG,TS,VALUE,QUALITY\nM1,T1,2026-01-01T00:00:00Z,12,192\nM1,T1,2026-01-01T00:01:00Z,15,192\n"
     return c.post("/api/v1/readings/csv", files={"file": ("r.csv", csv, "text/csv")})
+
+
+def _call_upload_inspections(c):
+    csv = b"MACHINE_ID,TAG,TS,SAMPLE_SIZE,DEFECTIVES,DEFECTS\nM1,T1,2026-01-01T00:00:00Z,50,2,3\nM1,T1,2026-01-01T00:01:00Z,50,1,1\n"
+    return c.post("/api/v1/inspections/csv", files={"file": ("i.csv", csv, "text/csv")})
+
+
+def _call_upload_events(c):
+    csv = b"MACHINE_ID,EVENT_TYPE,STARTED_AT,ENDED_AT\nM1,BREAKDOWN,2026-01-01T08:00:00Z,2026-01-01T08:10:00Z\n"
+    return c.post("/api/v1/events/csv", files={"file": ("e.csv", csv, "text/csv")})
+
+
+def _call_upload_defects(c):
+    csv = b"MACHINE_ID,TAG,TS,DEFECT_CLASS,DEFECT_COUNT,WEIGHT\nM1,T1,2026-01-01T00:00:00Z,SCRATCH,2,1\n"
+    return c.post("/api/v1/defects/csv", files={"file": ("d.csv", csv, "text/csv")})
+
+
+def _call_upload_defect_records(c):
+    csv = (b"RECORD_TYPE,MACHINE_ID,TAG,TS,SAMPLE_SIZE,DEFECTIVES,DEFECTS,EVENT_TYPE,STARTED_AT\n"
+           b"INSPECTION,M1,T1,2026-01-01T00:00:00Z,50,2,3,,\nEVENT,M1,,,,,,BREAKDOWN,2026-01-01T08:00:00Z\n")
+    return c.post("/api/v1/defect-records/csv", files={"file": ("d.csv", csv, "text/csv")})
+
+
+def _call_register(c):
+    return c.post("/api/v1/auth/register", json={"name": "Test Person", "email": "Test.Person@Example.com", "password": "a long enough password"})
+
+
+def _call_login(c):
+    c.post("/api/v1/auth/register", json={"name": "Test Person", "email": "test.person@example.com", "password": "a long enough password"})
+    return c.post("/api/v1/auth/login", json={"email": "test.person@example.com", "password": "a long enough password"})
+
+
+def _call_me(c):
+    return c.get("/api/v1/auth/me")
+
+
+def _call_logout(c):
+    return c.post("/api/v1/auth/logout")
+
+
+def _call_gauge_stability(c):
+    return c.get("/api/v1/parameters/1/gauge-stability", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z", "machine_id": "M1", "product_id": "P1"})
 
 
 def _call_mode(c):
@@ -246,6 +338,27 @@ def _call_exclusion(c):
                    headers={"X-User": "alice", "X-Role": "quality_engineer"})
 
 
+def _call_bulk_exclusion(c):
+    async def ev(event_id):
+        return repo.DictResult({"EVENT_ID": 7, "MACHINE_ID": "M1", "EVENT_TYPE": "TOOL_CHANGE", "STARTED_AT": pd.Timestamp("2026-01-01"), "ENDED_AT": None, "NOTE": None}, "q-ev")
+    from unittest import mock
+    with mock.patch.object(repo, "fetch_event", ev):
+        return _bulk_post(c)
+
+
+def _bulk_post(c):
+    return c.post("/api/v1/measurements/exclusions/bulk", json={"measurement_ids": [1000, 1001], "code": "BAD_BATCH", "reason": "bad batch 17 scrapped", "event_id": 7},
+                  headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_normality_acceptance(c):
+    return c.post("/api/v1/parameters/1/normality-acceptance", json={"reason": "very large n with a small skewness"}, headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_correction(c):
+    return c.post("/api/v1/measurements/1000/correction", json={"value": 2.5, "reason": "typed 25 instead of 2.5"}, headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
 # (method, path) -> request. Add a row for every new route; the completeness test enforces it.
 def _call_variance_components(c):
     return c.get("/api/v1/charts/10/variance-components")
@@ -254,6 +367,54 @@ def _call_variance_components(c):
 def _call_run_chart(c):
     return c.get("/api/v1/parameters/1/run-chart", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z",
                                                            "machine_id": "M1", "product_id": "P1"})
+
+
+def _call_event(c):
+    return c.post("/api/v1/events", json={"machine_id": "M1", "event_type": "CORRECTIVE_ACTION", "started_at": "2026-01-01T06:00:00Z",
+                  "reason": "nozzle replaced after the signal"}, headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_spec_patch(c):
+    return c.patch("/api/v1/parameters/1/specification", json={"lsl": 1.0, "usl": 9.0, "target": 5.0, "reason": "customer drawing revision C"},
+                   headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_chart_list(c):
+    from unittest import mock
+
+    async def catalog():
+        row = {"CHART_ID": 1, "PARAM_ID": 1, "CHART_TYPE": "I_MR", "SUBGROUP_MODE": "column", "SUBGROUP_SIZE": None, "RULE_SET": "WE", "IS_ACTIVE": True, "CHART_MACHINE_ID": None,
+               "CHART_PRODUCT_ID": None, "MACHINE_ID": "M1", "TAG": "T1", "UOM": None, "N_FROZEN": 1, "M_FIRST_AT": pd.Timestamp("2026-01-01"), "M_LAST_AT": pd.Timestamp("2026-01-02"),
+               "M_ROWS": 4, "I_FIRST_AT": pd.NaT, "I_LAST_AT": pd.NaT, "I_ROWS": None, "E_FIRST_AT": pd.NaT, "E_LAST_AT": pd.NaT, "E_ROWS": None}
+        return repo.FrameResult(pd.DataFrame([row]), "q-charts")
+    with mock.patch.object(repo, "fetch_chart_catalog", catalog):
+        return c.get("/api/v1/charts")
+
+
+def _call_parameter_list(c):
+    from unittest import mock
+
+    async def catalog():
+        return repo.FrameResult(pd.DataFrame([{"PARAM_ID": 1, "MACHINE_ID": "M1", "TAG": "T1", "UOM": None, "PRODUCT_ID": "P1", "FIRST_AT": pd.Timestamp("2026-01-01"),
+                                               "LAST_AT": pd.Timestamp("2026-01-02"), "N_READINGS": 4}]), "q-catalog")
+    with mock.patch.object(repo, "fetch_parameter_catalog", catalog):
+        return c.get("/api/v1/parameters")
+
+
+def _call_flags_patch(c):
+    return c.patch("/api/v1/parameters/1/flags", json={"expected_drift": True, "reason": "tool wear is expected between tool changes"},
+                   headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_msa_study(c):
+    return c.post("/api/v1/msa/studies", json={"param_id": 1, "study_type": "GRR", "readings": [
+        {"part_no": 1, "operator_id": "op1", "trial_no": 1, "value": 10.0}, {"part_no": 1, "operator_id": "op1", "trial_no": 2, "value": 10.1}]},
+        headers={"X-User": "alice", "X-Role": "quality_engineer"})
+
+
+def _call_pre_control_log(c):
+    return c.post("/api/v1/parameters/1/pre-control/log", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z",
+                  "machine_id": "M1", "product_id": "P1"}, headers={"X-User": "alice", "X-Role": "operator"})
 
 
 def _call_pre_control(c):
@@ -355,7 +516,10 @@ def _grp_call(path, body=None, params=None):
     return call
 
 
-def _msa_call(path, kind="cube", method="POST", params=None, json=None):
+_QEH = {"X-User": "alice", "X-Role": "quality_engineer"}
+
+
+def _msa_call(path, kind="cube", method="POST", params=None, json=None, headers=None):
     """MSA routes read a study (header + readings): patch the study read for the duration of the call."""
     import numpy as np
     from unittest import mock
@@ -364,6 +528,9 @@ def _msa_call(path, kind="cube", method="POST", params=None, json=None):
         rows = [(p + 1, f"op{o + 1}", t + 1, float(cube[p, o, t]), None, None) for p in range(3) for o in range(2) for t in range(2)]
     elif kind == "single":
         rows = [(1, "op1", i + 1, v, None, 10.0) for i, v in enumerate([10.1, 10.3, 10.2, 10.0, 10.2, 10.3, 10.1, 10.2])]
+    elif kind == "stable25":
+        rng0 = np.random.default_rng(3)
+        rows = [(i + 1, "op1", 1, float(10 + rng0.normal(0, 0.01)), None, 10.0) for i in range(25)]
     elif kind == "linearity":
         rows = [(1, "op1", i + 1, 2.0 * (j + 1) + 0.05 * (j + 1) + 0.01 * i, None, 2.0 * (j + 1)) for j in range(5) for i in range(3)]
     else:
@@ -381,7 +548,7 @@ def _msa_call(path, kind="cube", method="POST", params=None, json=None):
 
     def call(c):
         with mock.patch.object(repo, "fetch_msa_study", study), mock.patch.object(repo, "fetch_parameter", par):
-            return c.request(method, path, params=params, json=json)
+            return c.request(method, path, params=params, json=json, headers=headers)
     return call
 
 
@@ -425,6 +592,9 @@ CASES = {
     ("GET", "/api/v1/parameters/{param_id}/probability-plot"): _cap_call("GET", "/api/v1/parameters/1/probability-plot"),
     ("POST", "/api/v1/parameters/{param_id}/distribution-fit"): _cap_call("POST", "/api/v1/parameters/1/distribution-fit"),
     ("GET", "/api/v1/parameters/{param_id}/outliers/modified-z"): _cap_call("GET", "/api/v1/parameters/1/outliers/modified-z"),
+    ("GET", "/api/v1/parameters/{param_id}/outliers/grubbs"): _cap_call("GET", "/api/v1/parameters/1/outliers/grubbs"),
+    ("GET", "/api/v1/parameters/{param_id}/outliers/dixon"): _cap_call("GET", "/api/v1/parameters/1/outliers/dixon",
+                                                                     {"to": "2026-01-01T00:20:00Z"}),                        # 20 readings: the test takes 3 to 30
     ("GET", "/api/v1/parameters/{param_id}/autocorrelation"): _cap_call("GET", "/api/v1/parameters/1/autocorrelation"),
     ("GET", "/api/v1/parameters/{param_id}/independence-test"): _cap_call("GET", "/api/v1/parameters/1/independence-test"),
     ("GET", "/api/v1/parameters/{param_id}/runs-test"): _cap_call("GET", "/api/v1/parameters/1/runs-test"),
@@ -436,8 +606,8 @@ CASES = {
     ("POST", "/api/v1/analysis/t-test/one-sample"): _cap_call("POST", "/api/v1/analysis/t-test/one-sample", json={"param_id": 1, "window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}),
     ("POST", "/api/v1/analysis/t-test/two-sample"): _cap_call("POST", "/api/v1/analysis/t-test/two-sample", json={"param_id": 1, "group_a": {"window": {"from": "2026-01-01T00:30:00Z", "to": "2026-01-02T00:00:00Z"}}, "group_b": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:30:00Z"}}}),
     ("POST", "/api/v1/analysis/t-test/paired"): _cap_call("POST", "/api/v1/analysis/t-test/paired", json={"param_id": 1, "condition_a": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}, "condition_b": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}}),
-    ("POST", "/api/v1/analysis/variance-test/two-sample"): _cap_call("POST", "/api/v1/analysis/variance-test/two-sample", json={"param_id": 1, "group_a": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}, "group_b": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}}),
-    ("POST", "/api/v1/analysis/mann-whitney"): _cap_call("POST", "/api/v1/analysis/mann-whitney", json={"param_id": 1, "group_a": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}, "group_b": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}}),
+    ("POST", "/api/v1/analysis/variance-test/two-sample"): _cap_call("POST", "/api/v1/analysis/variance-test/two-sample", json={"param_id": 1, "group_a": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:30:00Z"}}, "group_b": {"window": {"from": "2026-01-01T00:30:00Z", "to": "2026-01-01T01:00:00Z"}}}),
+    ("POST", "/api/v1/analysis/mann-whitney"): _cap_call("POST", "/api/v1/analysis/mann-whitney", json={"param_id": 1, "group_a": {"window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:30:00Z"}}, "group_b": {"window": {"from": "2026-01-01T00:30:00Z", "to": "2026-01-01T01:00:00Z"}}}),
     ("POST", "/api/v1/analysis/proportion-test"): _cap_call("POST", "/api/v1/analysis/proportion-test", json={"mode": "one", "p0": 0.05, "group_a": {"defectives": 12, "n": 100}}),
     ("POST", "/api/v1/analysis/chi-square-independence"): _cap_call("POST", "/api/v1/analysis/chi-square-independence", json={"table": [[20, 10], [15, 35]]}),
     ("POST", "/api/v1/analysis/correlation"): _cap_call("POST", "/api/v1/analysis/correlation", json={"param_x": 1, "param_y": 1, "window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}}),
@@ -459,7 +629,9 @@ CASES = {
     ("POST", "/api/v1/msa/studies/{study_id}/type1"): _msa_call("/api/v1/msa/studies/5/type1", "single"),
     ("POST", "/api/v1/msa/studies/{study_id}/attribute-agreement"): _msa_call("/api/v1/msa/studies/5/attribute-agreement", "attr"),
     ("GET", "/api/v1/msa/studies/{study_id}/stability"): _msa_call("/api/v1/msa/studies/5/stability", "single", "GET"),
-    ("POST", "/api/v1/calculators/uncertainty"): _msa_call("/api/v1/calculators/uncertainty", "cube", json={"sources": [{"source": "g", "type": "B", "value": 0.03}]}),
+    ("POST", "/api/v1/msa/studies/{study_id}/stability/freeze"): _msa_call("/api/v1/msa/studies/5/stability/freeze", "stable25", headers=_QEH),
+    ("POST", "/api/v1/msa/studies/{study_id}/stability/master-replaced"): _msa_call("/api/v1/msa/studies/5/stability/master-replaced", "single", json={"reason": "master damaged and replaced"}, headers=_QEH),
+    ("POST", "/api/v1/calculators/uncertainty"): _msa_call("/api/v1/calculators/uncertainty", "cube", json={"sources": [{"source": "g", "type": "B", "value": 0.03, "distribution": "standard"}]}),
     ("GET", "/api/v1/charts/{chart_id}/arl"): lambda c: c.get("/api/v1/charts/10/arl", params={"shift": 1.0, "interval_seconds": 3600}),
     ("POST", "/api/v1/calculators/arl"): lambda c: c.post("/api/v1/calculators/arl", json={"chart_family": "xbar", "n": 5, "shift": 1.0}),
     ("POST", "/api/v1/calculators/xbar-power"): lambda c: c.post("/api/v1/calculators/xbar-power", json={"n": 5, "shift_sigma": 1.0}),
@@ -477,6 +649,8 @@ CASES = {
     ("POST", "/api/v1/calculators/oee"): lambda c: c.post("/api/v1/calculators/oee", json={"rows": [{"planned_min": 480, "run_min": 432, "total_count": 410, "good_count": 400, "ideal_cycle_min": 1}]}),
     ("POST", "/api/v1/calculators/copq"): lambda c: c.post("/api/v1/calculators/copq", json={"entries": [{"period": "2026-01", "category": "internal_failure", "amount": 100}]}),
     ("POST", "/api/v1/doe/effects"): lambda c: c.post("/api/v1/doe/effects", json={"levels": [[-1, -1], [1, -1], [-1, 1], [1, 1]], "responses": [[10], [14], [11], [17]]}),
+    ("POST", "/api/v1/sampling/plan"): lambda c: c.post("/api/v1/sampling/plan", json={"aql": 0.01, "ltpd": 0.08}),
+    ("POST", "/api/v1/doe/design"): lambda c: c.post("/api/v1/doe/design", json={"factor_names": ["A", "B", "C"]}),
     ("POST", "/api/v1/doe/rsm"): lambda c: c.post("/api/v1/doe/rsm", json={"x": [[-1], [0], [1]], "y": [8, 10, 9]}),
     ("POST", "/api/v1/doe/signal-to-noise"): lambda c: c.post("/api/v1/doe/signal-to-noise", json={"levels": [[-1], [1]], "responses": [[10, 12, 11], [20, 22, 21]], "type": "larger"}),
     ("GET", "/api/v1/assets/{machine_id}/reliability"): lambda c: c.get("/api/v1/assets/M1/reliability", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-05T00:00:00Z"}),
@@ -489,6 +663,12 @@ CASES = {
     ("POST", "/api/v1/charts"): _call_post_chart,
     ("POST", "/api/v1/charts/{chart_id}/limits/freeze"): _call_freeze,
     ("GET", "/api/v1/charts/{chart_id}/series"): _call_series,
+    ("GET", "/api/v1/charts/preview/series"): _call_preview,
+    ("POST", "/api/v1/quality/preview/dpmo"): _call_dpmo_preview,
+    ("POST", "/api/v1/quality/preview/attribute-capability"): _call_attribute_preview,
+    ("POST", "/api/v1/assets/{machine_id}/reliability-preview"): _call_reliability_preview,
+    ("POST", "/api/v1/calculators/rolled-throughput-yield"): _call_rty,
+    ("POST", "/api/v1/msa/studies/preview/{kind}"): _call_msa_preview,
     ("PUT", "/api/v1/charts/{chart_id}/config"): _call_put_config,
     ("POST", "/api/v1/charts/{chart_id}/model/fit"): _call_model_fit,
     ("GET", "/api/v1/charts/{chart_id}/variance-components"): _call_variance_components,
@@ -497,6 +677,15 @@ CASES = {
     ("GET", "/api/v1/parameters/{param_id}/stats/mean"): _call_mean,
     ("GET", "/api/v1/parameters/{param_id}/stats/median"): _call_median,
     ("POST", "/api/v1/readings/csv"): _call_upload_csv,
+    ("POST", "/api/v1/inspections/csv"): _call_upload_inspections,
+    ("POST", "/api/v1/events/csv"): _call_upload_events,
+    ("GET", "/api/v1/parameters/{param_id}/gauge-stability"): _call_gauge_stability,
+    ("POST", "/api/v1/auth/register"): _call_register,
+    ("POST", "/api/v1/auth/login"): _call_login,
+    ("GET", "/api/v1/auth/me"): _call_me,
+    ("POST", "/api/v1/auth/logout"): _call_logout,
+    ("POST", "/api/v1/defects/csv"): _call_upload_defects,
+    ("POST", "/api/v1/defect-records/csv"): _call_upload_defect_records,
     ("GET", "/api/v1/parameters/{param_id}/stats/mode"): _call_mode,
     ("GET", "/api/v1/parameters/{param_id}/stats/range"): _call_range,
     ("GET", "/api/v1/parameters/{param_id}/stats/variance"): _call_variance,
@@ -513,6 +702,18 @@ CASES = {
     ("GET", "/api/v1/parameters/{param_id}/moving-range"): _call_moving_range,
     ("GET", "/api/v1/parameters/{param_id}/run-chart"): _call_run_chart,
     ("GET", "/api/v1/parameters/{param_id}/pre-control"): _call_pre_control,
+    ("POST", "/api/v1/parameters/{param_id}/pre-control/log"): _call_pre_control_log,
+    ("POST", "/api/v1/events"): _call_event,
+    ("POST", "/api/v1/msa/studies"): _call_msa_study,
+    ("GET", "/api/v1/parameters"): _call_parameter_list,
+    ("GET", "/api/v1/charts"): _call_chart_list,
+    ("GET", "/api/v1/parameters/{param_id}/page-statistics"): lambda c: c.get(
+        "/api/v1/parameters/1/page-statistics", params={"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z", "machine_id": "M1", "product_id": "P1",
+                                                        "subgroup_size": 2, "group": "quick"}),
+    ("PATCH", "/api/v1/parameters/{param_id}/flags"): _call_flags_patch,
+    ("POST", "/api/v1/parameters/{param_id}/control-lots"): lambda c: c.post("/api/v1/parameters/1/control-lots", json={"lot_id": "L1", "level_id": "LEVEL1", "assigned_mean": 100.0, "assigned_sd": 2.0, "reason": "values from the package insert"}, headers=_QEH),
+    ("PUT", "/api/v1/parameters/{param_id}/defect-classes"): lambda c: c.put("/api/v1/parameters/1/defect-classes", json={"classes": [{"name": "crit", "weight": 5.0}], "reason": "customer re-rated defects"}, headers=_QEH),
+    ("PATCH", "/api/v1/parameters/{param_id}/specification"): _call_spec_patch,
     ("GET", "/api/v1/parameters/{param_id}/sigma/pooled"): _call_pooled,
     ("GET", "/api/v1/parameters/{param_id}/stats/grand-mean"): _call_grand_mean,
     ("GET", "/api/v1/parameters/{param_id}/stats/mean-ci"): _call_mean_ci,
@@ -527,6 +728,9 @@ CASES = {
     ("GET", "/api/v1/parameters/{param_id}/sigma"): _call_sigma,
     ("POST", "/api/v1/charts/{chart_id}/limits/trial"): _call_trial,
     ("PATCH", "/api/v1/measurements/{measurement_id}/exclusion"): _call_exclusion,
+    ("POST", "/api/v1/measurements/exclusions/bulk"): _call_bulk_exclusion,
+    ("POST", "/api/v1/parameters/{param_id}/normality-acceptance"): _call_normality_acceptance,
+    ("POST", "/api/v1/measurements/{measurement_id}/correction"): _call_correction,
 }
 
 
@@ -575,6 +779,7 @@ def _logic_cases():
     return {
         ("GET", "/api/v1/charts/{chart_id}/status"): lambda c: c.get("/api/v1/charts/10/status"),
         ("GET", "/api/v1/lines/{line_id}/status"): lambda c: c.get("/api/v1/lines/M1/status"),
+        ("GET", "/api/v1/lines/{line_id}/health-check"): lambda c: c.get("/api/v1/lines/M1/health-check"),
         ("GET", "/api/v1/lines/{line_id}/reaction-metrics"): lambda c: c.get("/api/v1/lines/M1/reaction-metrics"),
         ("GET", "/api/v1/signals"): lambda c: c.get("/api/v1/signals", params={"chart_id": 10}),
         ("POST", "/api/v1/signals/{signal_id}/acknowledge"): ack,
@@ -608,7 +813,7 @@ def _logic_cases():
 CASES.update(_logic_cases())
 
 
-ROUTERS = [basic_stats_api.zscore_router, health.router, readings.router, parameters.router, charts.router, advisor_api.router, basic_stats_api.router, readings_csv_api.router, subgroups_api.router, subgroups_api.chart_router, subgroups_api.constants_router, exclusions_api.router, multivariate_api.router, capability_api.router, capability_api.quality_router, capability_api.calc_router, dist_api.router, dist_api.analysis, inference_api.router, inference_api.calc, inference_api.quality, msa_api.router, msa_api.calc, rl_api.router, rl_api.calc, rl_api.rule_sets, sup_api.sampling, sup_api.reliab, sup_api.assets, sup_api.calc, sup_api.doe, rules_route.router, exclusions_api.param_router, logic_api.charts, logic_api.signals, logic_api.lines, logic_api.params, logic_api.calc, logic_api.exceptions]  # add each new router here
+ROUTERS = [previews_api.router, basic_stats_api.zscore_router, health.router, readings.router, parameters.router, charts.router, advisor_api.router, basic_stats_api.router, readings_csv_api.router, readings_csv_api.inspections_router, readings_csv_api.events_router, readings_csv_api.defects_router, readings_csv_api.records_router, accounts_api.router, subgroups_api.router, subgroups_api.chart_router, subgroups_api.constants_router, exclusions_api.router, multivariate_api.router, capability_api.router, capability_api.quality_router, capability_api.calc_router, dist_api.router, dist_api.analysis, inference_api.router, inference_api.calc, inference_api.quality, msa_api.router, msa_api.calc, rl_api.router, rl_api.calc, rl_api.rule_sets, sup_api.sampling, sup_api.reliab, sup_api.assets, sup_api.calc, sup_api.doe, rules_route.router, exclusions_api.param_router, events_api.router, logic_api.charts, logic_api.signals, logic_api.lines, logic_api.params, logic_api.calc, logic_api.exceptions]  # add each new router here
 
 
 def _router_routes():
@@ -636,11 +841,13 @@ def test_success_body_matches_response_model_schema(key, monkeypatch):
         FakeRepo(monkeypatch, values=list(np.tile(SAMPLE_A, 4)), chart=chart_row(
             CHART_TYPE=ctype, BASELINE_TO=__import__("pandas").Timestamp("2026-01-01 01:00")))
     else:
-        FakeRepo(monkeypatch, values=SAMPLE_A, chart=chart_row(CHART_TYPE=ctype, SUBGROUP_MODE="size", SUBGROUP_SIZE=2))  # chart/parameter routes
+        from tests.test_charts_api import frozen_row
+        limits = [frozen_row("2026-01-01 00:00", None, 1, cl=13.5, sigma=1.5)] if key[1].endswith("/signals") else None     # signals need a frozen row (409 otherwise)
+        FakeRepo(monkeypatch, values=SAMPLE_A, chart=chart_row(CHART_TYPE=ctype, SUBGROUP_MODE="size", SUBGROUP_SIZE=2), limits=limits)  # chart/parameter routes
     route = next(r for r in _router_routes() if r.path == key[1] and key[0] in r.methods)
     with TestClient(app) as c:
         resp = CASES[key](c)
-    assert resp.status_code in (200, 201)
+    assert resp.status_code in (200, 201), resp.text
     _assert_valid(route.response_model, _strict_load(resp.text))
 
 

@@ -88,7 +88,7 @@ def test_route_sample_a(monkeypatch):
     r, _ = get(monkeypatch, SAMPLE_A)                      # the fake parameter's unit is 'mm'
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert d == {"n": 10, "df": 9, "variance": 2.5, "uom_squared": "mm²"}
+    assert d == {"n": 10, "df": 9, "variance": 2.5, "reason_code": None, "uom_squared": "mm²"}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
 
 

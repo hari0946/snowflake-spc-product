@@ -170,7 +170,7 @@ def test_route_sample_a_howe_with_spec(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"n", "mean", "s", "k", "k_method", "k_howe", "k_exact", "lower", "upper", "lsl", "usl", "inside_spec",
-                      "reason_code", "normality_warning", "distribution_free_available"}
+                      "reason_code", "normality_warning", "distribution_free_available", "method_fallback", "distribution_free_min_n"}
     assert d["k_method"] == "howe" and d["n"] == 10 and d["inside_spec"] is False and d["reason_code"] is None
     assert_close(d["k"], 4.4446, TOL)
     assert_close(d["lower"], 6.4725, TOL)

@@ -123,9 +123,11 @@ async def autocorrelation(param_id, t_from, t_to, machine_id, product_id, max_la
     r = await _run(dc.autocorrelation_function, _vals(f), max_lag, list(f["MEASURED_AT"]))
     notes = []
     if r["trend_detected"]:
-        notes.append("remove the trend before judging autocorrelation")
+        notes.append("a significant trend is present: r_k is inflated, remove the trend before judging autocorrelation")
     if not r["sampling_regular"]:
         notes.append("irregular sampling intervals: the result is flagged")
+    if r.get("note") and r["note"] not in notes:
+        notes.append(r["note"])
     r["note"] = "; ".join(notes) or None
     return Outcome(r, m.query_ids[-1], m.counts)
 
@@ -140,14 +142,14 @@ async def runs(param_id, t_from, t_to, machine_id, product_id) -> Outcome:
     return Outcome(await _run(dc.runs_test, _vals(f)), m.query_ids[-1], m.counts)
 
 
-async def trend(param_id, t_from, t_to, machine_id, product_id) -> Outcome:
+async def trend(param_id, t_from, t_to, machine_id, product_id, seasonal=False) -> Outcome:
     m, f = await _frame(param_id, t_from, t_to, machine_id, product_id)
     x = _vals(f)
     days = None
     if len(f) > 1:
         span = (f["MEASURED_AT"].iloc[-1] - f["MEASURED_AT"].iloc[0]).total_seconds() / 86400.0
         days = span / (len(f) - 1) if span > 0 else None
-    return Outcome(await _run(dc.mann_kendall_trend_test, x, days), m.query_ids[-1], m.counts)
+    return Outcome(await _run(dc.mann_kendall_trend_test, x, days, 8, list(f["MEASURED_AT"]), seasonal), m.query_ids[-1], m.counts)
 
 
 KS_NAMES = {"normal": "norm", "lognormal": "lognorm", "weibull": "weibull_min", "gamma": "gamma", "exponential": "expon", "logistic": "logistic",
@@ -161,8 +163,12 @@ async def ks(req) -> Outcome:
 
 
 async def grubbs(req) -> Outcome:
-    m, f = await _frame(req.param_id, req.window.from_.replace(tzinfo=None), req.window.to.replace(tzinfo=None))
-    r = await _run(dc.grubbs_outlier_test, _vals(f), req.alpha, [int(i) for i in f["MEASUREMENT_ID"]])
+    return await grubbs_for(req.param_id, req.window.from_.replace(tzinfo=None), req.window.to.replace(tzinfo=None), None, None, req.alpha, req.sides)
+
+
+async def grubbs_for(param_id, t_from, t_to, machine_id, product_id, alpha, sides) -> Outcome:
+    m, f = await _frame(param_id, t_from, t_to, machine_id, product_id)
+    r = await _run(dc.grubbs_outlier_test, _vals(f), alpha, [int(i) for i in f["MEASUREMENT_ID"]], sides)
     s = r["suspect"]
     if s is not None:
         r["suspect"] = {"measurement_id": s["id"], "value": s["value"], "measured_at": f["MEASURED_AT"].iloc[s["index"]]}
@@ -176,5 +182,9 @@ async def dixon(req) -> Outcome:
         return Outcome(await _run(dc.dixon_s_q_test, req.values, req.alpha), "calc")
     if req.window is None:
         raise InvalidInput("window is required with param_id")
-    m, f = await _frame(req.param_id, req.window.from_.replace(tzinfo=None), req.window.to.replace(tzinfo=None))
-    return Outcome(await _run(dc.dixon_s_q_test, _vals(f), req.alpha), m.query_ids[-1], m.counts)
+    return await dixon_for(req.param_id, req.window.from_.replace(tzinfo=None), req.window.to.replace(tzinfo=None), None, None, req.alpha)
+
+
+async def dixon_for(param_id, t_from, t_to, machine_id, product_id, alpha) -> Outcome:
+    m, f = await _frame(param_id, t_from, t_to, machine_id, product_id)
+    return Outcome(await _run(dc.dixon_s_q_test, _vals(f), alpha), m.query_ids[-1], m.counts)

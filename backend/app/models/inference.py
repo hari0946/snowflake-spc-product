@@ -17,7 +17,7 @@ class GroupDef(BaseModel):
 class OneSampleIn(BaseModel):
     param_id: int
     window: WindowIn
-    mu0: float | None = None
+    mu0: float | None = Field(default=None, allow_inf_nan=False)
     alternative: Alt = "two-sided"
     alpha: float = Field(default=0.05, gt=0, lt=1)
 
@@ -47,6 +47,15 @@ class TwoSampleIn(BaseModel):
     alpha: float = Field(default=0.05, gt=0, lt=1)
 
 
+class WelchSubOut(BaseModel):
+    t: float | None
+    df: float
+    p_value: float | None
+    ci_lower: float | None
+    ci_upper: float | None
+    reject: bool | None
+
+
 class TwoSampleOut(BaseModel):
     method: Literal["pooled", "welch"]
     n1: int
@@ -65,12 +74,20 @@ class TwoSampleOut(BaseModel):
     levene_p: float | None
     reject: bool | None
     warnings: list[str]
+    welch_promoted: bool = False
+    welch: WelchSubOut | None = None
+
+
+class PairIn(BaseModel):
+    a_measurement_id: int
+    b_measurement_id: int
 
 
 class PairedIn(BaseModel):
     param_id: int
     condition_a: GroupDef
     condition_b: GroupDef
+    pairs: list[PairIn] | None = Field(default=None, description="explicit MEASUREMENT_ID pairs; without it both conditions must have the same number of readings")
     alternative: Alt = "two-sided"
     alpha: float = Field(default=0.05, gt=0, lt=1)
 
@@ -89,6 +106,9 @@ class PairedOut(BaseModel):
     direction: Literal["a_minus_b"]
     reject: bool | None
     note: str | None
+    n_pairs_dropped: int = 0
+    pairing: Literal["explicit", "position"] = "position"
+    warnings: list[str] = []
 
 
 class VarianceTestIn(BaseModel):
@@ -113,6 +133,8 @@ class FTestOut(BaseModel):
     levene_p: float | None
     normality_warning: bool
     note: str | None
+    highlight_levene: bool = False
+    gate_note: str | None = None
 
 
 class GroupedIn(BaseModel):
@@ -226,6 +248,9 @@ class TukeyOut(BaseModel):
     groupings: list[TukeyGroupingOut]
     n_comparisons: int
     valid: bool
+    games_howell_suggested: bool = False
+    max_groups: int = 50
+    note: str | None = None
 
 
 class KruskalGroupOut(BaseModel):
@@ -233,6 +258,19 @@ class KruskalGroupOut(BaseModel):
     n: int
     median: float
     mean_rank: float
+
+
+class DunnPairOut(BaseModel):
+    a: str
+    b: str
+    z: float
+    p: float
+    p_adjusted: float
+
+
+class DunnOut(BaseModel):
+    adjustment: Literal["bonferroni", "holm"]
+    pairs: list[DunnPairOut]
 
 
 class KruskalOut(BaseModel):
@@ -247,6 +285,10 @@ class KruskalOut(BaseModel):
     p_method: Literal["chi2", "permutation"] | None
     seed: int | None = None
     reject: bool | None
+    permutations_run: int | None = None
+    time_capped: bool = False
+    follow_up: Literal["dunn"] = "dunn"
+    dunn: DunnOut | None = None
 
 
 class MannWhitneyIn(BaseModel):
@@ -270,13 +312,15 @@ class MannWhitneyOut(BaseModel):
     median_1: float
     median_2: float
     reject: bool | None
+    interpretation: str | None = None
+    spreads: str | None = None
 
 
 class InspGroup(BaseModel):
     param_id: int | None = None
     window: WindowIn | None = None
     defectives: int | None = Field(default=None, ge=0)
-    n: int | None = Field(default=None, ge=1)
+    n: int | None = Field(default=None, ge=0)
 
 
 class ProportionIn(BaseModel):
@@ -300,6 +344,8 @@ class ProportionOut(BaseModel):
     z: float | None
     p_value: float | None
     method: Literal["z", "exact_binomial", "fisher"]
+    warnings: list[str] = []
+    dispersion_verdict: str | None = None
     diff: float
     diff_ci_lower: float
     diff_ci_upper: float
@@ -336,6 +382,7 @@ class IndependenceOut(BaseModel):
     reject: bool
     dropped: dict[str, list[int]]
     note: str | None
+    independence_note: str | None = None
 
 
 class CorrelationIn(BaseModel):
@@ -364,6 +411,10 @@ class CorrelationOut(BaseModel):
     ties_x: int | None = None
     ties_y: int | None = None
     warnings: list[str]
+    valid: bool = True
+    reason_code: str | None = None
+    spearman_rho: float | None = None
+    high_leverage: bool = False
 
 
 class MatrixCellOut(BaseModel):
@@ -392,13 +443,16 @@ class RegDiagOut(BaseModel):
     residual_normality_p: float | None
     max_leverage: float
     x_range: list[float]
+    leverage_threshold: float | None = None
+    high_leverage_points: list[int] = []
 
 
 class PredictionOut(BaseModel):
     x0: float
     y_hat: float
-    pi_lower: float
-    pi_upper: float
+    pi_lower: float | None
+    pi_upper: float | None
+    extrapolated: bool = False
 
 
 class SimpleRegOut(BaseModel):
@@ -406,20 +460,23 @@ class SimpleRegOut(BaseModel):
     slope: float
     intercept: float
     r_squared: float | None
-    s_e: float
-    slope_se: float
+    s_e: float | None
+    slope_se: float | None
     slope_t: float | None
     slope_p: float | None
-    slope_ci: list[float]
+    slope_ci: list[float | None]
     predictions: list[PredictionOut]
     diagnostics: RegDiagOut
     high_leverage: bool
     n_unpaired: int
+    note: str | None = None
+    attenuation_note: str | None = None
 
 
 class MultipleRegIn(BaseModel):
     param_y: int
     params_x: list[int] = Field(min_length=1)
+    vif_threshold: float = Field(default=5.0, gt=1, allow_inf_nan=False)
     pairing: Literal["unit", "time"] = "time"
     time_tolerance_s: int | None = Field(default=None, ge=0)
     window: WindowIn
@@ -445,16 +502,17 @@ class MultipleRegOut(BaseModel):
     f_p_value: float | None
     condition_number: float
     collinearity_warning: bool
+    vif_threshold: float = 5.0
     n_dropped: int
     caption: str = "Observational process data: coefficients are associations, not effects of a deliberate change"
 
 
 class SampleSizeIn(BaseModel):
     design: Literal["two_sample", "one_sample", "paired"] = "two_sample"
-    sigma: float
-    delta: float
-    alpha: float = 0.05
-    power: float = 0.8
+    sigma: float = Field(allow_inf_nan=False)
+    delta: float = Field(allow_inf_nan=False)
+    alpha: float = Field(default=0.05, allow_inf_nan=False)
+    power: float = Field(default=0.8, allow_inf_nan=False)
 
 
 class SampleSizeOut(BaseModel):
@@ -468,9 +526,9 @@ class SampleSizeOut(BaseModel):
 
 class PowerIn(BaseModel):
     design: Literal["two_sample", "one_sample", "paired"] = "two_sample"
-    sigma: float
-    delta: float
-    alpha: float = 0.05
+    sigma: float = Field(allow_inf_nan=False)
+    delta: float = Field(allow_inf_nan=False)
+    alpha: float = Field(default=0.05, allow_inf_nan=False)
     n: int = Field(ge=2)
 
 
@@ -518,3 +576,12 @@ class ParetoOut(BaseModel):
     empty: bool
     message: str | None = None
     other_larger_than_top: bool = False
+    volume: float | None = None
+    volume_missing: bool = False
+    per_unit_rates: dict[str, float] | None = None
+    volume_note: str | None = None
+    refine_categories: bool = False
+    suggestion: str | None = None
+    warnings: list[str] = []
+    other_share: float | None = None
+    other_share_warning: bool = False

@@ -136,7 +136,7 @@ def test_route_sample_e(monkeypatch):
     assert d["reason_code"] is None
     assert_close(d["skewness"], 1.9244, TOL)
     assert_close(d["std_error"], math.sqrt(6 * 9 * 8 / (7 * 10 * 12)), 1e-12)
-    assert set(d) == {"n", "skewness", "std_error", "classification", "hint", "reason_code"}
+    assert set(d) == {"n", "skewness", "std_error", "classification", "hint", "reason_code", "max_abs_z"}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (9, 0, 0)
 
 

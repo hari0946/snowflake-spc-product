@@ -5,24 +5,29 @@ CSV columns (header required, any case): MACHINE_ID, TAG, TS, VALUE, QUALITY, an
   VALUE   number; blank = NULL
   QUALITY integer quality code
   PRODUCT_ID optional column; blank (or no column) = NULL. Routes that filter by product only see rows that have one.
+  LOT_ID  optional column: the control lot of a reading (needed for the Levey-Jennings chart); blank = NULL
+  LSL, USL, TARGET  optional columns: the specification limits and target of the measurement (MACHINE_ID + TAG). They are saved only for a NEW measurement, must be the
+          same on every row of that measurement (blank rows are ignored), and LSL must be below USL.
 Errors name spreadsheet row numbers (header = row 1).
 """
 import io
 from typing import BinaryIO
 
+import numpy as np
 import pandas as pd
 
 from app.errors import InvalidInput
 
 REQUIRED = ["MACHINE_ID", "TAG", "TS", "VALUE", "QUALITY"]
-OPTIONAL = ["PRODUCT_ID"]
+OPTIONAL = ["PRODUCT_ID", "LOT_ID", "LSL", "USL", "TARGET"]
+LIMIT_COLUMNS = ["LSL", "USL", "TARGET"]
 
 
 class CsvError(InvalidInput):
     pass
 
 
-def parse_readings_csv(source: str | bytes | BinaryIO | io.StringIO, max_rows: int | None = None) -> pd.DataFrame:
+def parse_readings_csv(source: str | bytes | BinaryIO | io.StringIO, max_rows: int | None = None, lsl: float | None = None, usl: float | None = None) -> pd.DataFrame:
     """Returns MACHINE_ID, TAG (str), TS (naive UTC), VALUE (float64, NaN for blank), QUALITY (int64) and
     PRODUCT_ID (str or None)."""
     if isinstance(source, bytes):
@@ -36,6 +41,9 @@ def parse_readings_csv(source: str | bytes | BinaryIO | io.StringIO, max_rows: i
     if missing:
         raise CsvError(f"missing column(s) {missing}; found {list(df.columns)}")
     df = df[REQUIRED + [c for c in OPTIONAL if c in df.columns]].copy()
+    for col, given_value in (("LSL", lsl), ("USL", usl)):          # limits typed on the upload page apply to a file that has no such column
+        if given_value is not None and col not in df.columns:
+            df[col] = repr(float(given_value))
     for c in df.columns:
         df[c] = df[c].str.strip()
     if df.empty:
@@ -64,6 +72,26 @@ def parse_readings_csv(source: str | bytes | BinaryIO | io.StringIO, max_rows: i
     bad = rows(quality.isna() | (quality % 1 != 0))
     if bad:
         problems.append(f"QUALITY must be an integer on row(s) {bad}")
+    limits = {}
+    for col in LIMIT_COLUMNS:
+        if col not in df.columns:
+            continue
+        number = pd.to_numeric(df[col].replace("", None), errors="coerce")
+        bad = rows((df[col] != "") & (number.isna() | ~np.isfinite(number.fillna(0))))
+        if bad:
+            problems.append(f"{col} is not a number on row(s) {bad}")
+        limits[col] = number
+    if limits and not problems:
+        keyed = df[["MACHINE_ID", "TAG"]].assign(**{c: v for c, v in limits.items()})
+        for col in limits:
+            many = keyed.groupby(["MACHINE_ID", "TAG"])[col].nunique()
+            if (many > 1).any():
+                problems.append(f"{col} has different values for the same measurement: " + ", ".join(f"{m} / {t}" for (m, t), n in many.items() if n > 1)[:200])
+        if "LSL" in limits and "USL" in limits:
+            both = keyed.dropna(subset=["LSL", "USL"])
+            wrong = rows(df.index.isin(both.index[both["LSL"] >= both["USL"]]))
+            if wrong:
+                problems.append(f"LSL must be below USL on row(s) {wrong}")
     if problems:
         raise CsvError("; ".join(problems))
 
@@ -73,4 +101,8 @@ def parse_readings_csv(source: str | bytes | BinaryIO | io.StringIO, max_rows: i
     out["QUALITY"] = quality.astype("int64")
     products = [None if v == "" else v for v in df["PRODUCT_ID"]] if "PRODUCT_ID" in df.columns else [None] * len(df)
     out["PRODUCT_ID"] = pd.Series(products, index=out.index, dtype=object)   # object dtype keeps real None
+    if "LOT_ID" in df.columns:
+        out["LOT_ID"] = pd.Series([None if v == "" else v for v in df["LOT_ID"]], index=out.index, dtype=object)
+    for col, number in limits.items():
+        out[col] = number.astype("float64")
     return out

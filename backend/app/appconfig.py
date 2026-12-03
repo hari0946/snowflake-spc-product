@@ -2,6 +2,7 @@
 {"warehouse": "SPC_WH", "GOOD_QUALITY_CODES": [192], "MAX_ROWS": 200000}
 GOOD_QUALITY_CODES is required (no default is assumed). MAX_ROWS defaults to 200000."""
 import json
+import logging
 import os
 from dataclasses import dataclass
 
@@ -53,6 +54,60 @@ def get_limit_comparison() -> str:
     return value
 
 
+DEFAULT_AUTOCORR_R1_LIMIT = 0.5
+_log = logging.getLogger(__name__)
+
+
+def get_autocorr_r1_limit() -> float:
+    """APP_CONFIG.AUTOCORR_R1_LIMIT (default 0.5): the lag-1 autocorrelation above which the SEM / mean-interval
+    independence warning is raised. A missing key falls back to the documented default and says so in the log."""
+    raw = os.environ.get("APP_CONFIG")
+    cfg = json.loads(raw) if raw else {}
+    if "AUTOCORR_R1_LIMIT" not in cfg:
+        _log.info("APP_CONFIG.AUTOCORR_R1_LIMIT not set: using the default %s", DEFAULT_AUTOCORR_R1_LIMIT)
+        return DEFAULT_AUTOCORR_R1_LIMIT
+    value = cfg["AUTOCORR_R1_LIMIT"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 < value < 1.0:
+        raise AppConfigError("APP_CONFIG.AUTOCORR_R1_LIMIT must be a number between 0 and 1")
+    return float(value)
+
+
+DEFAULT_S2_ALPHA = 0.0027
+
+
+def get_s2_alpha() -> float:
+    """APP_CONFIG.S2_ALPHA (default 0.0027): the two-sided false-alarm probability of the S^2 chart's chi-square limits. Must satisfy 0 < alpha < 1."""
+    raw = os.environ.get("APP_CONFIG")
+    value = (json.loads(raw) if raw else {}).get("S2_ALPHA", DEFAULT_S2_ALPHA)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 < value < 1.0:
+        raise AppConfigError("APP_CONFIG.S2_ALPHA must be a number strictly between 0 and 1")
+    return float(value)
+
+
+DEFAULT_MAMR_MAX_SPAN = 50      # chosen default (the guardrail says "a configured maximum" without a number): change it with APP_CONFIG.MAMR_MAX_SPAN
+
+
+def get_mamr_max_span() -> int:
+    """APP_CONFIG.MAMR_MAX_SPAN (default 50): the largest moving-average span w a MAMR chart may use. A whole number >= 2."""
+    raw = os.environ.get("APP_CONFIG")
+    value = (json.loads(raw) if raw else {}).get("MAMR_MAX_SPAN", DEFAULT_MAMR_MAX_SPAN)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+        raise AppConfigError("APP_CONFIG.MAMR_MAX_SPAN must be a whole number >= 2")
+    return int(value)
+
+
+DEFAULT_TREND_EXTRAPOLATION_MULTIPLE = 2.0   # chosen default (the guardrail says "a configured multiple" without a number): APP_CONFIG.TREND_EXTRAPOLATION_MULTIPLE
+
+
+def get_trend_extrapolation_multiple() -> float:
+    """APP_CONFIG.TREND_EXTRAPOLATION_MULTIPLE (default 2): a projection beyond this multiple of the fitted t range carries extrapolation_warning."""
+    raw = os.environ.get("APP_CONFIG")
+    value = (json.loads(raw) if raw else {}).get("TREND_EXTRAPOLATION_MULTIPLE", DEFAULT_TREND_EXTRAPOLATION_MULTIPLE)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 1.0:
+        raise AppConfigError("APP_CONFIG.TREND_EXTRAPOLATION_MULTIPLE must be a number > 1")
+    return float(value)
+
+
 DEFAULT_MAMR_GAP_MULTIPLE = 3.0
 
 
@@ -76,6 +131,10 @@ def get_zmr_historical() -> dict[str, tuple[float, float]]:
         raise AppConfigError("APP_CONFIG.ZMR_HISTORICAL must be an object {product_id: {target, sigma}}")
     out: dict[str, tuple[float, float]] = {}
     for product, v in cfg.items():
+        if isinstance(v, dict) and v.get("target") is None and "sigma" in v:
+            from app.errors import PreconditionFailed
+            raise PreconditionFailed("TARGET_MISSING", f"product {product!r} has no target T_p: the short-run chart cannot standardise its readings without one",
+                                     product_id=str(product))
         try:
             target, sigma = float(v["target"]), float(v["sigma"])
         except (KeyError, TypeError, ValueError):
@@ -166,6 +225,69 @@ def get_sigma_shift() -> float:
     return float(v)
 
 
+SIGMA_CONVENTIONS = ("s", "c4")
+
+
+def get_sigma_convention() -> str:
+    """APP_CONFIG.SIGMA_CONVENTION (default 's'): overall sigma is the plain sample s ('s', the AIAG Pp / Ppk convention) or s / c4(N) ('c4').
+    Checked at start-up: an unknown value stops the application instead of silently using the default."""
+    raw = os.environ.get("APP_CONFIG")
+    v = (json.loads(raw) if raw else {}).get("SIGMA_CONVENTION", "s")
+    if v not in SIGMA_CONVENTIONS:
+        raise AppConfigError(f"APP_CONFIG.SIGMA_CONVENTION must be one of {SIGMA_CONVENTIONS}, got {v!r}")
+    return v
+
+
+def get_positive_int(name: str, default: int) -> int:
+    """APP_CONFIG.<name> as a positive whole number (default when unset); 0, negative, text, boolean or fractional -> AppConfigError."""
+    raw = os.environ.get("APP_CONFIG")
+    cfg = json.loads(raw) if raw else {}
+    if name not in cfg or cfg[name] is None:
+        return default
+    v = cfg[name]
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        raise AppConfigError(f"APP_CONFIG.{name} must be a positive whole number")
+    return v
+
+
+def get_status_window_points() -> int:
+    """APP_CONFIG.STATUS_WINDOW_POINTS (default 25): how many of the latest points the chart status looks at."""
+    return get_positive_int("STATUS_WINDOW_POINTS", 25)
+
+
+def get_subgroup_max_span_s() -> int | None:
+    """APP_CONFIG.SUBGROUP_MAX_SPAN_S (positive duration in seconds; unset = no span check)."""
+    return get_positive_int("SUBGROUP_MAX_SPAN_S", 0) or None
+
+
+def get_adjustment_lookback_points() -> int:
+    """APP_CONFIG.ADJUSTMENT_LOOKBACK_POINTS (default 10): how many plotted points before an adjustment a signal may lie and still warrant it."""
+    return get_positive_int("ADJUSTMENT_LOOKBACK_POINTS", 10)
+
+
+def get_min_points_for_limits() -> int:
+    """APP_CONFIG.MIN_POINTS_FOR_LIMITS (default 20): the baseline size below which limits are trial and freezing needs an override."""
+    return get_positive_int("MIN_POINTS_FOR_LIMITS", 20)
+
+
+def get_study_validity_days() -> int:
+    """APP_CONFIG.STUDY_VALIDITY_DAYS (default 365): how long a measurement-system study stays valid."""
+    return get_positive_int("STUDY_VALIDITY_DAYS", 365)
+
+
+def validate_startup() -> None:
+    """Fail fast: validate the settings that change numbers (called when the application starts). Unset APP_CONFIG is fine (defaults)."""
+    get_sigma_convention()
+    get_sigma_shift()
+    get_status_window_points()
+    get_subgroup_max_span_s()
+    get_adjustment_lookback_points()
+    get_min_points_for_limits()
+    get_study_validity_days()
+    get_event_types()
+    get_exclusion_codes()
+
+
 def get_grr_spread_multiplier() -> float:
     """APP_CONFIG.GRR_SPREAD_MULTIPLIER (6 | 5.15, default 6): the spread multiplier of %tolerance, recorded with the result."""
     raw = os.environ.get("APP_CONFIG")
@@ -224,3 +346,35 @@ def get_number(name: str, default: float) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise AppConfigError(f"APP_CONFIG.{name} must be a number")
     return float(v)
+
+
+def get_sprt_truncation_multiple() -> float:
+    """APP_CONFIG.SPRT_TRUNCATION_MULTIPLE (default 3): the SPRT truncation limit as a multiple of the fixed-sample size when the request gives none."""
+    v = get_number("SPRT_TRUNCATION_MULTIPLE", 3.0)
+    return v if v > 0 else 3.0
+
+
+DEFAULT_EVENT_TYPES = ["CORRECTIVE_ACTION", "ADJUSTMENT", "ENGINEERED_ADJUSTMENT", "RESET", "CHANGEOVER", "TOOL_CHANGE", "MATERIAL_CHANGE", "SHIFT_CHANGE",
+                       "FAILURE", "BREAKDOWN", "PLANNED_STOP", "MAINTENANCE", "CALIBRATION"]      # chosen default (not supplied); APP_CONFIG.EVENT_TYPES replaces it
+
+
+def get_event_types() -> list[str]:
+    """APP_CONFIG.EVENT_TYPES: the allow-list of FACT_EVENT types the events route accepts (free text is refused)."""
+    raw = os.environ.get("APP_CONFIG")
+    cfg = json.loads(raw) if raw else {}
+    v = cfg.get("EVENT_TYPES", DEFAULT_EVENT_TYPES)
+    if not isinstance(v, list) or not v or not all(isinstance(t, str) and t.strip() and t.strip() == t and t.upper() == t for t in v):
+        raise AppConfigError("APP_CONFIG.EVENT_TYPES must be a non-empty list of upper-case event type names")
+    return v
+
+
+DEFAULT_EXCLUSION_CODES = ["BAD_BATCH", "MEASUREMENT_ERROR", "SETUP", "TOOL_CHANGE", "MATERIAL_CHANGE", "OPERATOR_ERROR", "EQUIPMENT_FAILURE", "KNOWN_SPECIAL_CAUSE", "OTHER"]  # chosen default
+
+
+def get_exclusion_codes() -> list[str]:
+    """APP_CONFIG.EXCLUSION_REASON_CODES: the allow-list of exclusion reason codes (free text is refused)."""
+    raw = os.environ.get("APP_CONFIG")
+    v = (json.loads(raw) if raw else {}).get("EXCLUSION_REASON_CODES", DEFAULT_EXCLUSION_CODES)
+    if not isinstance(v, list) or not v or not all(isinstance(t, str) and t.strip() and t == t.upper() for t in v):
+        raise AppConfigError("APP_CONFIG.EXCLUSION_REASON_CODES must be a non-empty list of upper-case codes")
+    return v

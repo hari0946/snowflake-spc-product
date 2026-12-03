@@ -9,6 +9,9 @@ class RuleInfoOut(BaseModel):
     family: str
     window_false_alarm_probability: float | None
     arl_key: str | None            # key usable in /rule-sets/arl when an exact combined ARL exists
+    arl0: float | None = None      # in-control ARL of the rule on its own (1 / window probability)
+    min_points: int = 1            # fewer points than this in a limit period: the rule is not evaluable
+    hint: str | None = None
 
 
 class RuleCatalogueOut(BaseModel):

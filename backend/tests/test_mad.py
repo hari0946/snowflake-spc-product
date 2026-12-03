@@ -32,7 +32,7 @@ def test_sample_a():
     assert_close(r.median, 13.5, TOL)
     assert_close(r.mad, 1.5, TOL)
     assert_close(r.robust_sigma, 2.2239, TOL)
-    assert_close(r.robust_sigma, 1.4826 * 1.5, 1e-12)
+    assert_close(r.robust_sigma, 1.5 / stats.norm.ppf(0.75), 1e-12)
 
 
 def test_sample_e():
@@ -45,7 +45,7 @@ def test_sample_e():
 # ---- the method ----
 
 def test_constant_is_one_over_the_75th_percentile_of_the_normal():
-    assert abs(MAD_TO_SIGMA - 1 / stats.norm.ppf(0.75)) < 1e-4 and MAD_TO_SIGMA == 1.4826
+    assert abs(MAD_TO_SIGMA - 1 / stats.norm.ppf(0.75)) < 1e-12
 
 
 @pytest.mark.parametrize("x", [SAMPLE_A, SAMPLE_C, SAMPLE_E, np.random.default_rng(3).normal(size=51)])
@@ -54,7 +54,7 @@ def test_matches_scipy_and_numpy(x):
     assert_close(r.mad, float(stats.median_abs_deviation(x, scale=1.0)), 1e-12)
     assert_close(r.median, float(np.median(x)), 1e-12)
     assert_close(r.s, float(np.std(x, ddof=1)), 1e-12)
-    assert_close(r.ratio_s_to_robust, r.s / (1.4826 * r.mad), 1e-12)
+    assert_close(r.ratio_s_to_robust, r.s / (MAD_TO_SIGMA * r.mad), 1e-12)
 
 
 def test_midpoint_rule_for_even_n_for_both_medians():
@@ -103,7 +103,7 @@ def test_route_sample_a(monkeypatch):
     r = get(monkeypatch, SAMPLE_A)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert set(d) == {"n", "median", "mad", "robust_sigma", "s", "ratio_s_to_robust"}
+    assert set(d) == {"n", "median", "mad", "robust_sigma", "s", "ratio_s_to_robust", "reason_code"}
     assert d["n"] == 10 and d["median"] == 13.5 and d["mad"] == 1.5
     assert_close(d["robust_sigma"], 2.2239, TOL)
     assert_close(d["s"], 1.5811388300841898, 1e-9)

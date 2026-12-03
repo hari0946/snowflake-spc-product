@@ -1,7 +1,7 @@
 """SPC logic sheet: use-cases around the pure decision functions of app.spc.logic (repository I/O here, maths there)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -13,7 +13,7 @@ from app.errors import InvalidInput, NotFound, PreconditionFailed, InsufficientD
 from app.services import charts as ch
 from app.services.charts import Outcome, _chart_or_404, _chart_type, none_if_na
 from app.services.measurements import load_measurements
-from app.spc import logic
+from app.spc import constants, logic
 
 _WIDE_FROM, _WIDE_TO = datetime(1900, 1, 1), datetime(9999, 12, 31)
 SEVERITIES = ("high", "medium", "low")
@@ -104,7 +104,7 @@ async def chart_status(chart_id: int, window_points: int = 25) -> Outcome:
     if ids:
         try:
             await ch.get_signals(chart_id, t0.to_pydatetime(), (t1 + pd.Timedelta(seconds=1)).to_pydatetime(), None)
-        except InvalidInput:
+        except (InvalidInput, PreconditionFailed):
             pass
     res = await repo.fetch_signals_of_charts([chart_id])
     rows = _records(res.frame)
@@ -122,7 +122,7 @@ async def _notices(chart_id: int) -> list[dict]:
              "created_by": r["CREATED_BY"], "details": _j.loads(r["DETAILS"]) if isinstance(r["DETAILS"], str) else (r["DETAILS"] or {})} for r in rows]
 
 
-async def note_baseline_change(param_id, measured_at, measurement_id: int, user: str, is_excluded: bool) -> int:
+async def note_baseline_change(param_id, measured_at, measurement_id: int, user: str, is_excluded: bool, action: str | None = None) -> int:
     """Editing or excluding baseline data after a freeze does not change the frozen limits: it stores a BASELINE_CHANGED notice on each chart whose frozen
     baseline window holds the reading. Returns the number of notices stored."""
     n, t = 0, pd.Timestamp(measured_at)
@@ -132,7 +132,7 @@ async def note_baseline_change(param_id, measured_at, measurement_id: int, user:
             bf, bt = none_if_na(r.get("BASELINE_FROM")), none_if_na(r.get("BASELINE_TO"))
             if bf is None or bt is None or none_if_na(r["VALID_TO"]) is not None or not (pd.Timestamp(bf) <= t <= pd.Timestamp(bt)):
                 continue
-            await repo.insert_notice(cid, int(r["LIMIT_ID"]), "BASELINE_CHANGED", {"measurement_id": str(measurement_id), "action": "excluded" if is_excluded else "re-included",
+            await repo.insert_notice(cid, int(r["LIMIT_ID"]), "BASELINE_CHANGED", {"measurement_id": str(measurement_id), "action": action or ("excluded" if is_excluded else "re-included"),
                                      "note": "frozen limits are unchanged; recalculate deliberately (limits/revise) if the change matters"}, user, _now())
             n += 1
     return n
@@ -267,6 +267,9 @@ async def activate_chart(chart_id: int) -> Outcome:
 
 # ------------------------------------------------------------------ rational subgrouping (item 2)
 
+CHANGE_RECORD_TYPES = ("PROCESS_CHANGE", "CORRECTIVE_ACTION")      # a recorded corrective action is the evidence of a verified improvement (e.g. 15 points within 1 sigma after it)
+
+
 def shift_of(ts: pd.Timestamp) -> str:
     """Shift label from the hour of day: APP_CONFIG.SHIFT_START_HOURS (default 6, 14, 22 = three eight-hour shifts)."""
     import json, os
@@ -292,7 +295,7 @@ async def subgroup_audit(chart_id: int) -> Outcome:
                                      "shift": [shift_of(pd.Timestamp(t)) for t in g["MEASURED_AT"]], "operator": None},
                             "times": [pd.Timestamp(t).timestamp() for t in g["MEASURED_AT"]]}
     secs = none_if_na(chart.get("SUBGROUP_SECONDS"))
-    span = 2.0 * float(secs) if secs else (appconfig.get_number("SUBGROUP_MAX_SPAN_S", 0) or None)
+    span = 2.0 * float(secs) if secs else appconfig.get_subgroup_max_span_s()
     out = logic.rational_subgrouping(groups, span)
     out["subgroups_excluded_from_rbar"] = [x["subgroup_id"] for x in out["mixed"]]
     out["max_span_s"] = span
@@ -327,11 +330,10 @@ async def resolution_check(chart_id: int) -> Outcome:
     if pts.r is not None and len(pts.r) and np.isfinite(pts.r).any():
         ranges = pts.r[np.isfinite(pts.r)]
         sigma = float(np.nanmean(ranges) / np.mean([_d2(int(k)) for k in pts.n[np.isfinite(pts.r)]]))
-        from app.spc import constants
         rucl = float(np.mean([constants.D4(int(k)) for k in pts.n[np.isfinite(pts.r)]]) * np.mean(ranges))
     else:
         ranges = np.abs(np.diff(pts.values))
-        sigma = float(np.mean(ranges) / 1.128379) if len(ranges) else 0.0
+        sigma = float(np.mean(ranges) / constants.d2(2)) if len(ranges) else 0.0
         rucl = 3.267 * float(np.mean(ranges)) if len(ranges) else None
     param = (await repo.fetch_parameter(chart["PARAM_ID"])).row or {}
     res = logic.measurement_resolution(ranges, vals, sigma, none_if_na(param.get("RESOLUTION")), rucl)
@@ -390,8 +392,8 @@ async def revise_limits(chart_id: int, user: str, role: str, change_event_id: in
     event = None
     if change_event_id is not None:
         ev = (await repo.fetch_event(change_event_id)).row
-        if ev is None or str(ev.get("EVENT_TYPE", "")).upper() != "PROCESS_CHANGE":
-            raise PreconditionFailed("CHANGE_RECORD_REQUIRED", f"event {change_event_id} is not a PROCESS_CHANGE record")
+        if ev is None or str(ev.get("EVENT_TYPE", "")).upper() not in CHANGE_RECORD_TYPES:
+            raise PreconditionFailed("CHANGE_RECORD_REQUIRED", f"event {change_event_id} is not a PROCESS_CHANGE or CORRECTIVE_ACTION record")
         event = {"started_at": none_if_na(ev["STARTED_AT"])}
     bf, bt = pd.Timestamp(baseline_from), pd.Timestamp(baseline_to)
     if bf.tzinfo is not None:
@@ -413,8 +415,13 @@ async def revise_limits(chart_id: int, user: str, role: str, change_event_id: in
     rev = await repo.insert_revision(chart_id=chart_id, requested_by=user, requested_at=_now(), status=status, change_event_id=change_event_id,
                                      justification=justification.strip(), baseline_from=bf.to_pydatetime(), baseline_to=bt.to_pydatetime())
     rid = int(rev.row["revision_id"])
+    widened = False                      # a revision that only widens the limits after signals is highlighted for review
+    if open_rows:
+        old_w = float(open_rows[0]["UCL"]) - float(open_rows[0]["LCL"])
+        sigs = _records((await repo.fetch_signals_of_charts([chart_id])).frame)
+        widened = bool(sigs) and (bl.lim.ucl - bl.lim.lcl) > old_w + 1e-12
     data: dict[str, Any] = {"revision_id": rid, "status": status, "chart_id": chart_id, "exception": verdict["exception"], "n_points": n_sub,
-                            "valid_from": valid_from.to_pydatetime()}
+                            "valid_from": valid_from.to_pydatetime(), "widened_after_signals": widened}
     if status == "pending_approval":
         return Outcome(data, rev.query_id), 202
     new = await _apply_revision(chart_id, bl, open_rows, user, valid_from.to_pydatetime())
@@ -439,7 +446,8 @@ async def approve_revision(chart_id: int, revision_id: int, user: str) -> Outcom
     if rev["STATUS"] != "pending_approval":
         raise PreconditionFailed("REVISION_NOT_PENDING", f"Revision {revision_id} is {rev['STATUS']}")
     if rev["REQUESTED_BY"] == user:
-        raise PreconditionFailed("APPROVER_MUST_DIFFER", "The approver must be a different person than the requester")
+        from app.errors import ApproverMustDiffer
+        raise ApproverMustDiffer("The approver must be a different person than the requester")
     ev = (await repo.fetch_event(rev["CHANGE_EVENT_ID"])).row if rev.get("CHANGE_EVENT_ID") is not None else None
     valid_from = pd.Timestamp(ev["STARTED_AT"]) if ev else pd.Timestamp(rev["BASELINE_FROM"])
     bl = await ch.compute_baseline_limits(chart_id, None, (rev["BASELINE_FROM"], rev["BASELINE_TO"]))
@@ -508,11 +516,18 @@ async def sample_size_check(chart_id: int) -> Outcome:
         rate = float(f["DEFECTS"].sum() / n.sum())
         model = "poisson"
     r = logic.attribute_chart_sample_size(model, rate, n)
-    return Outcome({k: r[k] for k in ("model", "rate", "n_min", "expected_count_min", "share_zero_samples", "status", "recommended_n_for_lcl", "recommended_chart")}
-                   | {"n_for_half_chance": r.get("n_for_half_chance"), "n_for_expected_5": r.get("n_for_expected_5")}, qid)
+    laney, verdict = False, None
+    if kind == "p" and 0 < rate < 1 and len(n) >= 2:                  # a separate check from the sizing: more variation between samples than the binomial allows -> Laney P'
+        from app.spc.charts_attribute import dispersion_test
+        disp = dispersion_test(f["DEFECTIVES"].to_numpy(dtype=float), n, rate)
+        verdict = None if disp is None else disp.verdict
+        laney = verdict == "overdispersed"
+    return Outcome({"laney_suggested": laney, "dispersion_verdict": verdict, **{k: r[k] for k in ("model", "rate", "n_min", "expected_count_min", "share_zero_samples", "status", "recommended_n_for_lcl", "recommended_chart")}
+                   | {"n_for_half_chance": r.get("n_for_half_chance"), "n_for_expected_5": r.get("n_for_expected_5")}}, qid)
 
 
-async def adjustment_audit(chart_id: int, t_from: datetime, t_to: datetime, lookback_points: int = 10) -> Outcome:
+async def adjustment_audit(chart_id: int, t_from: datetime, t_to: datetime, lookback_points: int | None = None) -> Outcome:
+    lookback_points = lookback_points or appconfig.get_adjustment_lookback_points()
     if not t_from < t_to:
         raise InvalidInput("'from' must be before 'to'")
     chart = (await _chart_or_404(chart_id)).row
@@ -524,13 +539,18 @@ async def adjustment_audit(chart_id: int, t_from: datetime, t_to: datetime, look
     pts = ctype.plot_points(m.frame)
     try:
         await ch.get_signals(chart_id, t_from, t_to, None)
-    except InvalidInput:
+    except (InvalidInput, PreconditionFailed):
         pass
     rows = _records((await repo.fetch_signals_of_charts([chart_id])).frame)
     t_by_id = {int(i): pd.Timestamp(t) for i, t in zip(pts.point_ids, pts.times)}
     sig_t = [t_by_id[int(r["POINT_ID"])] for r in rows if int(r["POINT_ID"]) in t_by_id]
     res = logic.over_adjustment([_naive(e["STARTED_AT"]) for e in adj], sig_t, list(pts.times), pts.values, lookback_points)
     res["warnings"] = [] if ev else ["ADJUSTMENTS_NOT_RECORDED"]
+    res["reason_code"] = None
+    if not ev:                                        # no event was logged at all: 'no tampering' cannot be claimed, the audit says the adjustments are not recorded
+        res["verdict"] = None
+        res["reason_code"] = "ADJUSTMENTS_NOT_RECORDED"
+    res["advisory"] = "the verdict is advisory: nothing is changed or written because of it"
     res["engineered_adjustments_excluded"] = len([e for e in ev if str(e["EVENT_TYPE"]).upper() == "ENGINEERED_ADJUSTMENT"])
     return Outcome(res, m.measurements_query_id, m.counts)
 
@@ -544,9 +564,17 @@ async def msa_status(param_id: int, basis: str = "tv") -> Outcome:
         raise ParameterNotFound(param_id)
     if basis not in ("tv", "tolerance"):
         raise InvalidInput("basis must be 'tv' or 'tolerance'")
+    prow = (await repo.fetch_parameter(param_id)).row
     studies = _records((await repo.fetch_msa_studies_of_param(param_id)).frame)
+    attr_studies = [int(s["STUDY_ID"]) for s in studies if any(w in str(s.get("STUDY_TYPE", "")).upper() for w in ("ATTRIBUTE", "AGREEMENT"))]
+    if attr_studies or bool(none_if_na(prow.get("IS_ATTRIBUTE"))):
+        # attribute characteristics have no %GRR: the status comes from an attribute-agreement study (no acceptance thresholds were supplied, so none is judged here)
+        return Outcome({"status": "unknown", "basis": basis, "pct_grr_tv": None, "pct_grr_tol": None, "ndc": None, "study_id": attr_studies[0] if attr_studies else None, "study_date": None,
+                        "expired": False, "studies": [], "study_kind": "attribute_agreement", "attribute_study_ids": attr_studies, "part_range": None, "process_range": None,
+                        "warnings": ["USE_ATTRIBUTE_AGREEMENT_STUDY"] if not attr_studies else ["ATTRIBUTE_AGREEMENT_RESULT_IN_STUDY_ROUTE"]}, "q-msa-status")
     today = _now().replace(tzinfo=None)
     months = int(appconfig.get_number("MSA_VALIDITY_MONTHS", 12))
+    process_range = await _process_range(param_id, prow, today)
     listed = []
     for s in studies:
         if "GRR" not in str(s.get("STUDY_TYPE", "")).upper():
@@ -557,12 +585,40 @@ async def msa_status(param_id: int, basis: str = "tv") -> Outcome:
             continue
         d = none_if_na(s.get("STUDY_DATE"))
         r = logic.measurement_system_first(g.get("pct_grr_tv"), g.get("pct_grr_tol"), g.get("ndc"), None if d is None else pd.Timestamp(d), pd.Timestamp(today), months, basis)
-        listed.append({**r, "study_id": int(s["STUDY_ID"]), "study_date": None if d is None else pd.Timestamp(d).date().isoformat()})
+        part_range = await _study_part_range(int(s["STUDY_ID"]))
+        warns = ["PARTS_DO_NOT_SPAN_PROCESS_RANGE"] if part_range is not None and process_range is not None and part_range < process_range else []
+        listed.append({**r, "study_id": int(s["STUDY_ID"]), "study_date": None if d is None else pd.Timestamp(d).date().isoformat(), "part_range": part_range,
+                       "process_range": process_range, "warnings": warns})
     if not listed:
-        return Outcome({**logic.measurement_system_first(None, None, None, basis=basis), "study_id": None, "study_date": None, "studies": []}, "q-msa-status")
+        return Outcome({**logic.measurement_system_first(None, None, None, basis=basis), "study_id": None, "study_date": None, "studies": [], "study_kind": "gauge_rr", "part_range": None,
+                        "process_range": process_range, "warnings": []}, "q-msa-status")
     order = {"unacceptable": 0, "expired": 1, "conditional": 2, "unknown": 3, "acceptable": 4}
     worst = min(listed, key=lambda r: order[r["status"]])
-    return Outcome({**worst, "studies": listed}, "q-msa-status")
+    return Outcome({**worst, "studies": listed, "study_kind": "gauge_rr"}, "q-msa-status")
+
+
+async def _study_part_range(study_id: int) -> float | None:
+    """Range (max - min) of the part means of a study: the spread of the parts the study actually used."""
+    rd = (await repo.fetch_msa_study(study_id)).readings
+    if rd is None or len(rd) == 0:
+        return None
+    v = pd.to_numeric(rd["VALUE"], errors="coerce")
+    means = v.groupby(rd["PART_NO"]).mean().dropna()
+    return float(means.max() - means.min()) if len(means) >= 2 else None
+
+
+async def _process_range(param_id: int, prow, today) -> float | None:
+    """Observed range of the parameter's readings over the last MSA_PROCESS_WINDOW_DAYS days (default 90, chosen); with fewer than 2 readings the specification width USL - LSL."""
+    days = int(appconfig.get_number("MSA_PROCESS_WINDOW_DAYS", 90))
+    try:
+        fr = (await repo.fetch_measurements(param_id, today - timedelta(days=days), today + timedelta(days=1), limit=10000)).frame
+        v = pd.to_numeric(fr["VALUE"], errors="coerce").dropna() if len(fr) else pd.Series(dtype="float64")
+    except Exception:       # noqa: BLE001  no readings view access: fall back to the specification
+        v = pd.Series(dtype="float64")
+    if len(v) >= 2 and float(v.max() - v.min()) > 0:
+        return float(v.max() - v.min())
+    lsl, usl = none_if_na(prow.get("LSL")), none_if_na(prow.get("USL"))
+    return float(usl) - float(lsl) if lsl is not None and usl is not None and usl > lsl else None
 
 
 # ------------------------------------------------------------------ sampling frequency (item 13)
@@ -580,13 +636,20 @@ async def sampling_frequency(chart_id: int | None, design: dict | None, shift_si
         n = int(sn) if sn and ctype.subgroup_chart else 1
         plan = effective_codes(chart["RULE_SET"], None, chart["CHART_TYPE"]) if chart["RULE_SET"] != "CUSTOM" else []
         keys = list(dict.fromkeys(rl.ENGINE_TO_ARL[c] for c, _ in plan if c in rl.ENGINE_TO_ARL)) or ["WE1"]
+        if interval_s is not None and interval_s <= 0:
+            from app.errors import InvalidInterval
+            raise InvalidInterval("the sampling interval must be above 0")
         if interval_s is None:
-            gap, varies = await _observed_interval(chart)
+            gap, varies, ex = await _observed_interval(chart)
             if gap is None:
-                raise InvalidInput("give interval_s: the chart has no baseline to observe the sampling interval from")
+                from app.errors import InvalidInterval
+                raise InvalidInterval("the sampling interval is missing: give interval_s, the chart has no baseline to observe it from")
             interval_s, source = int(round(gap)), "observed"
-            if varies:
+            if varies:                                       # irregular or missed sampling: the 90th-percentile gap is the realistic wait, and it is flagged
+                interval_s, source = int(round(ex.get("p90") or gap)), "observed_p90"
                 warnings.append("IRREGULAR_SAMPLING")
+            if ex.get("autocorrelated"):
+                warnings.append("AUTOCORRELATED_SAMPLING_TOO_FREQUENT")
         lim = (await repo.fetch_limits(chart_id, _WIDE_FROM, _WIDE_TO)).frame
         if len(lim):
             sigma, mu = float(lim["SIGMA"].iloc[-1]), float(lim["CL"].iloc[-1])
@@ -598,7 +661,8 @@ async def sampling_frequency(chart_id: int | None, design: dict | None, shift_si
     else:
         raise InvalidInput("give chart_id or design")
     if not interval_s or interval_s <= 0:
-        raise InvalidInput("interval_s must be above 0")
+        from app.errors import InvalidInterval
+        raise InvalidInterval("the sampling interval is missing, zero or negative")
     shifts = [float(shift_sigma)] if shift_sigma is not None else [1.0, 1.5, 2.0]
     arl0 = await executor.run_light(rl.combined_false_alarm_rate_of_several_rules, keys, 0.0)
     rows = []
@@ -612,7 +676,8 @@ async def sampling_frequency(chart_id: int | None, design: dict | None, shift_si
     out = {"interval_s": float(interval_s), "interval_source": source, "arl0": main["arl0"], "arl1": main["arl1"], "hours_between_false_alarms": main["hours_between_false_alarms"],
            "hours_to_detect": main["hours_to_detect"], "hours_to_detect_without_correction": main["hours_to_detect_without_correction"],
            "units_before_detection": main["units_before_detection"], "expected_nonconforming_units": main["expected_nonconforming_units"], "false_alarms_per_day": main["false_alarms_per_day"],
-           "table": main["table"], "by_shift": [{"shift_sigma": r["shift_sigma"], "arl1": r["arl1"], "hours_to_detect": r["hours_to_detect"]} for r in rows], "warnings": warnings}
+           "table": main["table"], "by_shift": [{"shift_sigma": r["shift_sigma"], "arl1": r["arl1"], "hours_to_detect": r["hours_to_detect"]} for r in rows], "warnings": warnings,
+           "nonconforming_reason": None if (lsl is not None or usl is not None) and sigma is not None else ("SPEC_LIMITS_MISSING" if (lsl is None and usl is None) else "SIGMA_MISSING")}
     return Outcome(out, "calc")
 
 
@@ -738,8 +803,23 @@ def _resolved(row: dict) -> bool:
     return signal_status(row) in ("closed", "closed_no_cause") or (signal_status(row) != "open" and bool(none_if_na(row.get("CAUSE_CODE"))))
 
 
+async def _signals_as_reevaluated(chart_id: int, t_from: datetime, t_to: datetime) -> list[dict]:
+    """The chart's signals as they would stand after re-evaluating the window, without storing anything: the stored signals outside the window,
+    plus the new evaluation of the window with the life-cycle fields it would keep. When the window cannot be evaluated (InvalidInput /
+    PreconditionFailed), the stored signals as they are."""
+    try:
+        chart, records, _ = await ch.evaluate_signals(chart_id, t_from, t_to, None)
+    except (InvalidInput, PreconditionFailed):
+        return _records((await repo.fetch_signals_of_charts([chart_id])).frame)
+    stored = _records((await repo.fetch_signals_of_charts([chart_id])).frame)
+    in_window = {int(i) for i in (await repo.fetch_signals(chart_id, chart["PARAM_ID"], t_from, t_to)).frame["SIGNAL_ID"]}
+    outside = [r for r in stored if int(r["SIGNAL_ID"]) not in in_window]
+    return outside + repo.signals_after_window_replace([r for r in stored if int(r["SIGNAL_ID"]) in in_window], records)
+
+
 async def stability_gate(param_id: int, t_from: datetime, t_to: datetime) -> dict:
-    """Stability of the parameter for a capability window: a chart of the parameter has frozen (not trial) limits covering the window, none of its
+    """READ ONLY: stores nothing (the Statistics page calls this through two GET routes).
+    Stability of the parameter for a capability window: a chart of the parameter has frozen (not trial) limits covering the window, none of its
     enabled rules left an unresolved signal in the window and its spread panel is in control. No chart or only trial limits -> 'unknown'."""
     charts = _records((await repo.fetch_charts_of_param(param_id)).frame)
     covering, n_sig, ids, spread_ok = [], 0, [], True
@@ -758,14 +838,25 @@ async def stability_gate(param_id: int, t_from: datetime, t_to: datetime) -> dic
                 spread_ok = False
         except Exception:               # noqa: BLE001
             pass
-        try:
-            await ch.get_signals(cid, t_from, t_to, None)
-        except InvalidInput:
-            pass
         window_ids = {str(int(i)) for i in pts.point_ids} if pts is not None else None
-        for r in _records((await repo.fetch_signals_of_charts([cid])).frame):
+        for r in await _signals_as_reevaluated(cid, t_from, t_to):
             if (window_ids is None or str(int(r["POINT_ID"])) in window_ids) and not _resolved(r):
                 n_sig += 1
-                ids.append(int(r["SIGNAL_ID"]))
+                if r["SIGNAL_ID"] is not None:                    # a signal that was never stored has no id
+                    ids.append(int(r["SIGNAL_ID"]))
+    any_frozen = False
+    for chart in charts:
+        frozen = await _frozen_rows(int(chart["CHART_ID"]))
+        if not frozen:
+            continue
+        any_frozen = True
+        first = min(_naive(r["VALID_FROM"]) for r in frozen)
+        last_to = None if any(none_if_na(r["VALID_TO"]) is None for r in frozen) else max(_naive(r["VALID_TO"]) for r in frozen)
+        if first <= t_from and (last_to is None or last_to >= t_to):
+            break
+    else:
+        if any_frozen:
+            raise PreconditionFailed("WINDOW_NOT_COVERED", "The capability window is not inside the validity of the chart's frozen limits: choose a window the limits cover, or freeze limits for it",
+                                     window_from=str(t_from), window_to=str(t_to))
     out = logic.in_control_is_not_the_same_as_capable(bool(covering) or None, n_sig, spread_ok)
     return {**out, "signal_ids": ids, "chart_ids": covering}

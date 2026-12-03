@@ -190,8 +190,7 @@ def test_77_78_correlation():
     assert_close(r["t"], 71.86, 1e-2) and r["df"] == 6 and r["p_value"] < 1e-4
     assert_close(r["ci_lower"], 0.9965, 1e-3)
     assert_close(r["ci_upper"], 0.9999, 1e-3)
-    with pytest.raises(ValueError):
-        inf.pearson_correlation(X, [3] * 8)
+    assert inf.pearson_correlation(X, [3] * 8)["valid"] is False         # a constant variable: r undefined, not an exception
     with pytest.raises(InsufficientData):
         inf.pearson_correlation([1, 2], [1, 2])
     assert inf.pearson_correlation(X, X)["ci_lower"] == 1.0
@@ -203,7 +202,7 @@ def test_77_78_correlation():
     assert_close(t["rho"], 0.9487, 1e-4) and t["ties_y"] == 1
     assert 1 - 6 * 0.5 / (4 * 15) == pytest.approx(0.95)                           # the shortcut would differ
     lg = inf.spearman_correlation(list(range(12)), [v ** 2 for v in range(12)])
-    assert lg["p_method"] == "t"
+    assert lg["p_method"] == "exact"                              # rho = 1: 1 - rho^2 = 0 in the t form, so the exact value 2 / n! is used
     with pytest.raises(InsufficientData):
         inf.spearman_correlation([1, 2, 3], [1, 2, 3])
 
@@ -220,8 +219,9 @@ def test_79_80_regression():
     assert r["diagnostics"]["x_range"] == [1.0, 8.0] and r["diagnostics"]["max_leverage"] > 0.1
     with pytest.raises(InsufficientData):
         inf.simple_regression([2] * 8, Y)
+    assert inf.simple_regression([1, 2], [1, 2])["s_e"] is None          # n = 2: the line is exact, s_e undefined
     with pytest.raises(InsufficientData):
-        inf.simple_regression([1, 2], [1, 2])
+        inf.simple_regression([1], [1])
     x2 = [2, 1, 4, 3, 6, 5, 8, 7]
     m = inf.multiple_regression(np.column_stack([X, x2]), [4.6, 5.3, 8.65, 9.4, 12.7, 13.35, 16.55, 17.45], ["x1", "x2"])
     est = [c["estimate"] for c in m["coefficients"]]

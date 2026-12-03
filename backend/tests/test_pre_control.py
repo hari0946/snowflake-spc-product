@@ -93,7 +93,7 @@ def test_spec_required_and_bad_limits(monkeypatch):
         r = route(monkeypatch, [13.0], **ov)
         assert r.status_code == 409 and r.json()["code"] == "SPEC_REQUIRED", ov
     r = route(monkeypatch, [13.0], LSL=8.0, USL=None, IS_ONE_SIDED=True, TARGET=None)           # one-sided without a target
-    assert r.status_code == 409 and r.json()["code"] == "SPEC_REQUIRED"
+    assert r.status_code == 409 and r.json()["code"] == "TARGET_MISSING"
     assert route(monkeypatch, [13.0], LSL=19.0, USL=8.0).status_code == 400
     assert route(monkeypatch, [13.0], LSL=8.0, USL=8.0).status_code == 400
 

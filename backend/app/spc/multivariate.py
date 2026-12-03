@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import stats
 
-from app.errors import InsufficientData, PreconditionFailed
+from app.errors import BadArgument, InsufficientData, PreconditionFailed
 
 ALPHA = 0.0027
 MAX_COND = 1e12
@@ -25,9 +25,9 @@ def singular(msg: str = "the covariance matrix is singular or ill-conditioned (d
 def _matrix(x, min_rows: int = 1) -> np.ndarray:
     a = np.asarray(x, dtype="float64")
     if a.ndim != 2 or a.shape[1] < 1:
-        raise ValueError("observations must be a 2-D array (rows x parameters)")
+        raise BadArgument("observations must be a 2-D array (rows x parameters)")
     if not np.all(np.isfinite(a)):
-        raise ValueError("observations must be finite (drop rows with missing values first)")
+        raise BadArgument("observations must be finite (drop rows with missing values first)")
     return a
 
 
@@ -48,7 +48,12 @@ def inverse(cov: np.ndarray) -> tuple[np.ndarray, float]:
     if not np.isfinite(c) or c > MAX_COND:
         raise singular()
     corr = cov / np.outer(d, d)
-    inv = np.linalg.inv(corr) / np.outer(d, d)
+    try:
+        inv = np.linalg.solve(corr, np.eye(len(corr))) / np.outer(d, d)         # solve against the identity: no explicit inversion routine
+    except np.linalg.LinAlgError:
+        raise singular() from None
+    if not np.all(np.isfinite(inv)):
+        raise singular()
     return (inv + inv.T) / 2.0, c
 
 
@@ -91,7 +96,7 @@ def hotelling_t2_individual_readings(baseline, new=None, alpha: float = ALPHA, c
     x = _matrix(baseline)
     m, p = x.shape
     if cov_method not in ("sample", "successive_differences"):
-        raise ValueError("cov_method must be 'sample' or 'successive_differences'")
+        raise BadArgument("cov_method must be 'sample' or 'successive_differences'")
     ucl1, ucl2 = t2_limits_individual(m, p, alpha)
     mean = x.mean(axis=0)
     if cov_method == "sample":
@@ -104,7 +109,7 @@ def hotelling_t2_individual_readings(baseline, new=None, alpha: float = ALPHA, c
     if new is not None:
         y = _matrix(new)
         if y.shape[1] != p:
-            raise ValueError("new observations need the same number of parameters")
+            raise BadArgument("new observations need the same number of parameters")
         res.t2_new = quad(y - mean, inv)
         res.contributions_new = [t2_contributions(row - mean, cov, t2) for row, t2 in zip(y, res.t2_new)]
     return res
@@ -165,7 +170,7 @@ def hotelling_t2_subgroups_phase_ii(baseline_subgroups, new_subgroups=None, alph
         raise InsufficientData(len(groups), 2)
     p = groups[0].shape[1]
     if any(g.shape[1] != p or g.shape[0] < 2 for g in groups):
-        raise ValueError("every subgroup needs at least 2 observations of the same p parameters")
+        raise BadArgument("every subgroup needs at least 2 observations of the same p parameters")
     m = len(groups)
     sizes = np.array([len(g) for g in groups], dtype=float)
     nbar = float(sizes.mean())
@@ -213,7 +218,7 @@ def mewma(x, mu0, cov, lam: float, arl0: int = 200, restarts=(), H: float | None
     Signal when T2_i > H (table value for (p, lam, ARL0) unless H is given). `restarts` are row indices at which Z and i are reset to 0
     (a recorded corrective action). lam outside (0, 1] -> ValueError (400); unlisted design -> NO_DESIGN_LIMIT (409); singular Sigma -> 409."""
     if isinstance(lam, bool) or not (0.0 < lam <= 1.0):
-        raise ValueError("lambda must be in (0, 1]")
+        raise BadArgument("lambda must be in (0, 1]")
     a = _matrix(x)
     p = a.shape[1]
     inv, _ = inverse(np.asarray(cov, dtype="float64"))
@@ -256,7 +261,7 @@ def mcusum_crosier(x, mu, cov, k: float = 0.5, arl0: int = 200, restarts=(), h: 
     Y_i = sqrt(S_i' Sigma^-1 S_i) = max(0, C_i - k); signal when Y_i > h. k <= 0 -> ValueError (400); unlisted (p, k, ARL0) -> 409;
     singular Sigma -> 409. direction_estimate = S at the first signal, normalised to unit length (None without a signal)."""
     if isinstance(k, bool) or not k > 0:
-        raise ValueError("k must be above 0")
+        raise BadArgument("k must be above 0")
     a = _matrix(x)
     p = a.shape[1]
     inv, _ = inverse(np.asarray(cov, dtype="float64"))
@@ -313,7 +318,7 @@ def pca_model_from_moments(mean, cov, m: int, scaling: str = "correlation", a: i
     mean = np.asarray(mean, dtype="float64")
     p = len(mean)
     if scaling not in ("correlation", "covariance"):
-        raise ValueError("scaling must be 'correlation' or 'covariance'")
+        raise BadArgument("scaling must be 'correlation' or 'covariance'")
     sd = np.sqrt(np.diag(cov))
     scale = sd if scaling == "correlation" else np.ones(p)
     mat = cov / np.outer(scale, scale)
@@ -327,7 +332,7 @@ def pca_model_from_moments(mean, cov, m: int, scaling: str = "correlation", a: i
     if a is None:
         a = int(np.searchsorted(cum, var_target - 1e-12) + 1)
     if not 1 <= a <= p:
-        raise ValueError("a must be between 1 and p")
+        raise BadArgument("a must be between 1 and p")
     if m - a <= 0:
         raise InsufficientData(m, a + 1)
     t2_ucl = float(a * (m - 1) * (m + 1) / (m * (m - a)) * stats.f.ppf(1 - alpha, a, m - a))
@@ -383,11 +388,18 @@ class GvLimits:
     lcl: float
     lcl_is_clamped: bool
     form: str
+    approximate: bool = False          # the 3-sigma form is approximate: |S| is highly skewed (the probability form exists for p = 2)
+
+
+def _det(c: np.ndarray) -> float:
+    """|S| through slogdet (sign * exp(logdet)): no overflow or underflow in the intermediate products, 0 for a singular matrix."""
+    sign, logdet = np.linalg.slogdet(c)
+    return float(sign * math.exp(logdet)) if sign > 0 and math.isfinite(logdet) else 0.0
 
 
 def gv_constants(n: int, p: int) -> tuple[float, float]:
     if n <= p:
-        raise ValueError("the subgroup size n must exceed p (otherwise |S| = 0 identically)")
+        raise BadArgument("the subgroup size n must exceed p (otherwise |S| = 0 identically)")
     pr = lambda off: math.prod(n - i + off for i in range(1, p + 1))
     return (n - 1) ** (-p) * pr(0), (n - 1) ** (-2 * p) * pr(0) * (pr(2) - pr(0))
 
@@ -398,9 +410,9 @@ def gv_limits(det_sigma: float, n: int, p: int, form: str = "three_sigma", alpha
     b1, b2 = gv_constants(n, p)
     if form == "three_sigma":
         raw = det_sigma * (b1 - 3 * math.sqrt(b2))
-        return GvLimits(p, n, b1, b2, det_sigma, b1 * det_sigma, det_sigma * (b1 + 3 * math.sqrt(b2)), max(0.0, raw), raw < 0, form)
+        return GvLimits(p, n, b1, b2, det_sigma, b1 * det_sigma, det_sigma * (b1 + 3 * math.sqrt(b2)), max(0.0, raw), raw < 0, form, True)
     if form != "probability" or p != 2:
-        raise ValueError("the probability form exists for p = 2 only")
+        raise BadArgument("the probability form exists for p = 2 only")
     f = lambda q: det_sigma * (stats.chi2.ppf(q, 2 * n - 4) / (2 * (n - 1))) ** 2
     return GvLimits(p, n, b1, b2, det_sigma, b1 * det_sigma, float(f(1 - alpha / 2)), float(f(alpha / 2)), False, form)
 
@@ -420,12 +432,12 @@ def generalized_variance_chart(subgroups, form: str = "three_sigma", alpha: floa
         raise InsufficientData(0, 1)
     p, n = groups[0].shape[1], len(groups[0])
     if any(len(g) != n for g in groups):
-        raise ValueError("generalized variance needs subgroups of equal size")
+        raise BadArgument("generalized variance needs subgroups of equal size")
     b1, _ = gv_constants(n, p)
     covs = [np.cov(g, rowvar=False, ddof=1).reshape(p, p) for g in groups]
-    det_s = np.array([np.linalg.det(c) for c in covs])
+    det_s = np.array([_det(c) for c in covs])
     if det_sigma is None:
-        sbar = np.linalg.det(sum(covs) / len(covs))
+        sbar = _det(sum(covs) / len(covs))
         if not sbar > 0 or cond_number(sum(covs) / len(covs)) > MAX_COND:
             raise singular("|S_bar| is 0: the parameters are collinear")
         det_sigma = sbar / b1
@@ -454,7 +466,7 @@ def mahalanobis_distance(reference, score=None, alpha: float = ALPHA, cutoff: st
     if m <= p + 1:
         raise InsufficientData(m, p + 2)
     if cutoff not in ("auto", "chi2"):
-        raise ValueError("cutoff must be 'auto' or 'chi2'")
+        raise BadArgument("cutoff must be 'auto' or 'chi2'")
     mean = r.mean(axis=0)
     cov = np.cov(r, rowvar=False, ddof=1).reshape(p, p)
     inv, cn = inverse(cov)
@@ -464,14 +476,16 @@ def mahalanobis_distance(reference, score=None, alpha: float = ALPHA, cutoff: st
     if score is not None:
         s = _matrix(score)
         if s.shape[1] != p:
-            raise ValueError("score rows need the same number of parameters")
+            raise BadArgument("score rows need the same number of parameters")
         rows += [(row, False) for row in s]
     pts = []
     for row, inref in rows:
         d2 = float(quad((row - mean)[None, :], inv)[0])
         c, t = (chi, "chi2") if cutoff == "chi2" else ((ucl1, "beta") if inref else (ucl2, "f"))
         pts.append(MahalanobisPoint(d2, inref, float(c), t, d2 > c))
-    return {"m": m, "p": p, "mean": mean, "cov": cov, "cond_number": cn}, pts
+    normality = bool(m <= 5000 and any(stats.shapiro(r[:, j]).pvalue < 0.05 for j in range(p)))
+    return {"m": m, "p": p, "mean": mean, "cov": cov, "cond_number": cn, "normality_warning": normality,
+            "warnings": ["APPROXIMATE_CUTOFF_NON_NORMAL"] if normality else []}, pts
 
 
 # ---------------------------------------------------------------- 19 multivariate capability
@@ -502,11 +516,11 @@ def multivariate_capability_mcp(x, lsl, usl, target=None) -> McpResult:
     lo = [None if v is None else float(v) for v in lsl]
     hi = [None if v is None else float(v) for v in usl]
     if len(lo) != p or len(hi) != p:
-        raise ValueError("lsl and usl need one entry per parameter")
+        raise BadArgument("lsl and usl need one entry per parameter")
     if any(l is not None and h is not None and not h > l for l, h in zip(lo, hi)):
-        raise ValueError("every USL must exceed its LSL")
+        raise BadArgument("every USL must exceed its LSL")
     if any(l is None and h is None for l, h in zip(lo, hi)):
-        raise ValueError("every parameter needs at least one specification limit")
+        raise BadArgument("every parameter needs at least one specification limit")
     mean = a.mean(axis=0)
     cov = np.cov(a, rowvar=False, ddof=1).reshape(p, p)
     inv, _ = inverse(cov)
@@ -526,8 +540,17 @@ def multivariate_capability_mcp(x, lsl, usl, target=None) -> McpResult:
         warns.append("MCP_UNDEFINED_ONE_SIDED")
     else:
         c = float(stats.chi2.ppf(0.9973, p))
-        mcp = float(np.prod([(h - l) / 2 for l, h in zip(lo, hi)]) / (c ** (p / 2) * math.sqrt(np.linalg.det(cov))))
+        sign, logdet = np.linalg.slogdet(cov)
+        log_mcp = sum(math.log((h - l) / 2) for l, h in zip(lo, hi)) - (p / 2) * math.log(c) - 0.5 * logdet     # logs / lgamma-style: no overflow for large p
+        mcp = float(math.exp(log_mcp))
         t = np.array([(l + h) / 2 for l, h in zip(lo, hi)]) if target is None else np.asarray(target, dtype="float64")
         mcpm = float(mcp / math.sqrt(1 + float(quad((mean - t)[None, :], inv)[0])))
     normal = bool(m <= 5000 and any(stats.shapiro(a[:, j]).pvalue < 0.05 for j in range(p)))
     return McpResult(m, p, mcp, mcpm, ppm, per, "taam_ellipsoid", normal, warns)
+
+
+def check_generalized_variance_first(gv_in_control: bool, t2_signals: list) -> dict:
+    """The T2 chart (centre) is read only while the generalized variance chart (spread) is in control: otherwise its signals are held back and the
+    interpretation is blocked, as for X-bar and R."""
+    return {"spread_chart_in_control": bool(gv_in_control), "interpretation_blocked": not gv_in_control, "t2_signals": list(t2_signals) if gv_in_control else []}
+

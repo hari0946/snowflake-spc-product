@@ -67,6 +67,21 @@ async def get_modified_z(param_id: int, from_: datetime = Query(alias="from"), t
     return _env(M.ModZOut, await svc.modified_z(param_id, a, b, machine_id, product_id, threshold))
 
 
+@router.get("/{param_id}/outliers/grubbs", response_model=Envelope[M.GrubbsOut])
+async def get_grubbs(param_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), machine_id: str | None = Query(default=None, min_length=1),
+                     product_id: str | None = Query(default=None, min_length=1), alpha: float = Query(default=0.05, gt=0, lt=1),
+                     sides: Literal["two", "upper", "lower"] = Query(default="two")):
+    a, b = _w(from_, to)
+    return _env(M.GrubbsOut, await svc.grubbs_for(param_id, a, b, machine_id, product_id, alpha, sides))
+
+
+@router.get("/{param_id}/outliers/dixon", response_model=Envelope[M.DixonOut])
+async def get_dixon(param_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), machine_id: str | None = Query(default=None, min_length=1),
+                    product_id: str | None = Query(default=None, min_length=1)):
+    a, b = _w(from_, to)
+    return _env(M.DixonOut, await svc.dixon_for(param_id, a, b, machine_id, product_id, 0.05))
+
+
 @router.get("/{param_id}/autocorrelation", response_model=Envelope[M.AcfOut])
 async def get_autocorrelation(param_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), machine_id: str | None = Query(default=None, min_length=1),
                               product_id: str | None = Query(default=None, min_length=1), max_lag: int = Query(default=20, ge=1, le=100)):
@@ -90,9 +105,10 @@ async def get_runs(param_id: int, from_: datetime = Query(alias="from"), to: dat
 
 @router.get("/{param_id}/trend-test", response_model=Envelope[M.TrendOut])
 async def get_trend(param_id: int, from_: datetime = Query(alias="from"), to: datetime = Query(), machine_id: str | None = Query(default=None, min_length=1),
-                    product_id: str | None = Query(default=None, min_length=1)):
+                    product_id: str | None = Query(default=None, min_length=1),
+                    seasonal: bool = Query(default=False, description="true declares the readings seasonal: refused, the seasonal test is out of scope")):
     a, b = _w(from_, to)
-    return _env(M.TrendOut, await svc.trend(param_id, a, b, machine_id, product_id))
+    return _env(M.TrendOut, await svc.trend(param_id, a, b, machine_id, product_id, seasonal))
 
 
 @analysis.post("/ks", response_model=Envelope[M.KsOut])

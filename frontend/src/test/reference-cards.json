@@ -1,0 +1,470 @@
+[
+[
+"A",
+"Mean"
+],
+[
+"A",
+"Median"
+],
+[
+"A",
+"Mode"
+],
+[
+"A",
+"Range"
+],
+[
+"A",
+"Sample variance"
+],
+[
+"A",
+"Sample standard deviation"
+],
+[
+"A",
+"Population variance and standard deviation"
+],
+[
+"A",
+"Standard error of the mean"
+],
+[
+"A",
+"Coefficient of variation"
+],
+[
+"A",
+"Skewness"
+],
+[
+"A",
+"Excess kurtosis"
+],
+[
+"A",
+"Percentile"
+],
+[
+"A",
+"Quartiles and IQR"
+],
+[
+"A",
+"Median absolute deviation (MAD)"
+],
+[
+"A",
+"Z-score"
+],
+[
+"A",
+"Moving range"
+],
+[
+"A",
+"Pooled standard deviation"
+],
+[
+"A",
+"Weighted grand mean"
+],
+[
+"A",
+"Confidence interval for the mean"
+],
+[
+"A",
+"Confidence interval for the standard deviation"
+],
+[
+"A",
+"Tolerance interval"
+],
+[
+"A",
+"Prediction interval"
+],
+[
+"B",
+"Sequential subgroups"
+],
+[
+"B",
+"Subgroup mean, range and standard deviation"
+],
+[
+"B",
+"Grand mean and average spread"
+],
+[
+"B",
+"d2(n)"
+],
+[
+"B",
+"d3(n)"
+],
+[
+"B",
+"c4(n)"
+],
+[
+"B",
+"A2 and A3"
+],
+[
+"B",
+"D3 and D4"
+],
+[
+"B",
+"B3 and B4"
+],
+[
+"B",
+"Sigma estimates"
+],
+[
+"F",
+"Mahalanobis distance"
+],
+[
+"F",
+"Multivariate capability (MCp)"
+],
+[
+"G",
+"Within sigma"
+],
+[
+"G",
+"Overall sigma"
+],
+[
+"G",
+"CPU and CPL"
+],
+[
+"G",
+"Cp"
+],
+[
+"G",
+"Cpk"
+],
+[
+"G",
+"PPU, PPL, Pp, Ppk"
+],
+[
+"G",
+"Cpm (Taguchi)"
+],
+[
+"G",
+"Cpmk"
+],
+[
+"G",
+"Capability ratio Cr"
+],
+[
+"G",
+"Centring index K"
+],
+[
+"G",
+"Z-USL, Z-LSL, Z-bench"
+],
+[
+"G",
+"Sigma level"
+],
+[
+"G",
+"Z shift"
+],
+[
+"G",
+"Observed parts per million"
+],
+[
+"G",
+"Expected parts per million"
+],
+[
+"G",
+"Yield"
+],
+[
+"G",
+"DPU, DPO, DPMO"
+],
+[
+"G",
+"First-pass yield, rolled throughput yield"
+],
+[
+"G",
+"Percentile method (non-normal)"
+],
+[
+"G",
+"Box-Cox transformation"
+],
+[
+"G",
+"Johnson transformation"
+],
+[
+"G",
+"Capability for count data"
+],
+[
+"G",
+"Capability confidence intervals"
+],
+[
+"G",
+"Taguchi loss function"
+],
+[
+"H",
+"Shapiro–Wilk test"
+],
+[
+"H",
+"Anderson–Darling test"
+],
+[
+"H",
+"D'Agostino K²"
+],
+[
+"H",
+"Jarque–Bera test"
+],
+[
+"H",
+"Kolmogorov–Smirnov"
+],
+[
+"H",
+"Lilliefors and Ryan–Joiner"
+],
+[
+"H",
+"Chi-square goodness of fit"
+],
+[
+"H",
+"AIC and BIC"
+],
+[
+"H",
+"Grubbs outlier test"
+],
+[
+"H",
+"Dixon's Q test"
+],
+[
+"H",
+"Modified z-score"
+],
+[
+"H",
+"Autocorrelation function"
+],
+[
+"H",
+"Ljung–Box test"
+],
+[
+"H",
+"Durbin–Watson"
+],
+[
+"H",
+"Runs test"
+],
+[
+"H",
+"Mann–Kendall trend test"
+],
+[
+"I",
+"One-sample t-test"
+],
+[
+"I",
+"Two-sample t-test (pooled)"
+],
+[
+"I",
+"Welch t-test"
+],
+[
+"I",
+"Paired t-test"
+],
+[
+"I",
+"F-test for two variances"
+],
+[
+"I",
+"Levene's test"
+],
+[
+"I",
+"Bartlett's test"
+],
+[
+"I",
+"One-way ANOVA"
+],
+[
+"I",
+"Tukey comparison"
+],
+[
+"I",
+"Kruskal–Wallis"
+],
+[
+"I",
+"Mann–Whitney"
+],
+[
+"I",
+"Tests for proportions"
+],
+[
+"I",
+"Chi-square test of independence"
+],
+[
+"I",
+"Pearson correlation"
+],
+[
+"I",
+"Spearman correlation"
+],
+[
+"I",
+"Simple regression"
+],
+[
+"I",
+"Multiple regression"
+],
+[
+"I",
+"Power and sample size"
+],
+[
+"I",
+"Variance components"
+],
+[
+"J",
+"Gauge R&R (ANOVA method)"
+],
+[
+"J",
+"Gauge R&R (average and range method)"
+],
+[
+"J",
+"% of tolerance"
+],
+[
+"J",
+"Bias"
+],
+[
+"J",
+"Linearity"
+],
+[
+"J",
+"Type 1 gauge study"
+],
+[
+"J",
+"Attribute agreement (kappa)"
+],
+[
+"J",
+"Measurement uncertainty"
+],
+[
+"K",
+"Average run length in control"
+],
+[
+"K",
+"Average run length after a shift"
+],
+[
+"K",
+"Chance an X-bar chart detects a shift"
+],
+[
+"K",
+"Average time to signal"
+],
+[
+"K",
+"Sample size to detect a shift"
+],
+[
+"K",
+"Combined false-alarm rate of several rules"
+],
+[
+"L",
+"AOQ, AOQL, ATI"
+],
+[
+"L",
+"Variables sampling plan"
+],
+[
+"L",
+"Sequential sampling (SPRT)"
+],
+[
+"L",
+"Weibull reliability"
+],
+[
+"L",
+"MTBF and availability"
+],
+[
+"L",
+"OEE"
+],
+[
+"L",
+"Cost of poor quality"
+],
+[
+"L",
+"Factorial effects"
+],
+[
+"L",
+"Response surface model"
+],
+[
+"L",
+"Taguchi signal-to-noise ratio"
+]
+]

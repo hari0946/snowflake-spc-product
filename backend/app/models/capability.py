@@ -19,6 +19,7 @@ class GatesOut(BaseModel):
     n_ok: bool
     n_preferred: bool = False                                         # N >= 100 or 25 subgroups
     msa_status: Literal["acceptable", "conditional", "unacceptable", "unknown", "expired"] = "unknown"
+    gates_passed: bool | None = None                                  # stability and normality both hold; false = the numbers are returned but shown greyed
 
 
 class ObservedOut(BaseModel):
@@ -30,6 +31,8 @@ class ObservedOut(BaseModel):
     ppm_total: float
     ppm_upper_95: float
     n_excluded_out_of_spec: int
+    excluded_out_of_spec_ids: list[int] = []         # the excluded readings that lie outside the specification (exclusion cannot hide nonconforming product)
+    zero_found: bool = False                          # no reading outside the specification: read ppm_upper_95 as the headline figure
 
 
 class ExpectedOut(BaseModel):
@@ -40,16 +43,19 @@ class ExpectedOut(BaseModel):
     ppm_above_overall: float
     ppm_total_overall: float
     distribution: Literal["normal"] = "normal"
+    normality_ok: bool | None = None                  # the normality gate behind these expected figures
+    non_normal_method: str | None = None              # link to the non-normal method when normality is rejected
+    sides_missing: list[str] = []                     # a missing specification side contributes 0 PPM and is named here
 
 
 CapabilityOut = create_model(
     "CapabilityOut",
     n=(int, ...), sigma_within_method=(str, ...), sigma_overall_kind=(str, "overall"),
-    cpk_side=(str | None, None), cpm_sigma_kind=(str | None, None), target_is_midpoint=(bool | None, None),
+    cpk_side=(str | None, None), cpmk_side=(str | None, None), yield_expected_normality_ok=(bool | None, None), cpm_sigma_kind=(str | None, None), target_is_midpoint=(bool | None, None),
     cpm_target_reason=(str | None, None), interval_type=(str, "two_sided"), low_n=(bool, False),
     sigma_level_basis=(str | None, None), shift_convention=(float, 1.5), z_bench_capped=(bool, False),
-    transform=(str | None, None), capability_flag=(str | None, None), not_predictive=(list[str], []), normality=(dict[str, Any] | None, None),
-    alternatives=(dict[str, Any] | None, None), natural_process_limits=(dict[str, float] | None, None), verdict_rule=(str | None, None), verdicts=(dict[str, str | None], {}), reason_codes=(list[str], []), warnings=(list[str], []),
+    transform=(str | None, None), capability_flag=(str | None, None), not_predictive=(list[str], []), normality=(dict[str, Any] | None, None), coverage=(dict[str, Any] | None, None),
+    alternatives=(dict[str, Any] | None, None), natural_process_limits=(dict[str, float | None] | None, None), intervals_valid=(bool | None, None), verdict_rule=(str | None, None), verdicts=(dict[str, str | None], {}), reason_codes=(list[str], []), warnings=(list[str], []),
     observed=(ObservedOut, ...), expected=(ExpectedOut, ...), gates=(GatesOut, ...),
     **{f: (float | None, None) for f in _F},
     __doc__="Capability and performance indices of a parameter's window. Null = not defined (missing limit, zero sigma, missing target).",
@@ -177,3 +183,4 @@ class LossOut(BaseModel):
     loss_from_offset: float
     n: int
     note: str = "Model-based loss, not booked cost"
+    label: str = "model, not booked cost"

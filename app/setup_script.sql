@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS CORE.DIM_PARAMETER (
     USL           FLOAT,
     TARGET        FLOAT,
     RESOLUTION    FLOAT,
-    IS_ONE_SIDED  BOOLEAN
+    IS_ONE_SIDED  BOOLEAN,
+    IS_CONTROL_MATERIAL  BOOLEAN,
+    EXPECTED_DRIFT       BOOLEAN,
+    IS_CUSTOMER_CRITICAL BOOLEAN
 );
 
 CREATE TABLE IF NOT EXISTS CORE.CTRL_CHART_CONFIG (
@@ -154,6 +157,42 @@ CREATE TABLE IF NOT EXISTS CORE.AUDIT_LOG (
 );
 
 -- Ordered reaction steps per chart and signal severity; a chart cannot be activated without a plan.
+CREATE TABLE IF NOT EXISTS CORE.CTRL_MEASUREMENT_CORRECTION (
+    CORRECTION_ID   NUMBER AUTOINCREMENT,
+    MEASUREMENT_ID  NUMBER,
+    ORIGINAL_VALUE  FLOAT,
+    NEW_VALUE       FLOAT,
+    REASON          VARCHAR,
+    CORRECTED_BY    VARCHAR,
+    CORRECTED_AT    TIMESTAMP_NTZ
+);
+
+-- Pre-control decisions (go / adjust / stop): their own log, never CTRL_SIGNAL (pre-control is not a statistical control chart).
+CREATE TABLE IF NOT EXISTS CORE.CTRL_PRECONTROL_DECISION (
+    DECISION_ID     NUMBER AUTOINCREMENT,
+    PARAM_ID        NUMBER,
+    MEASUREMENT_ID  NUMBER,
+    DECIDED_FOR_AT  TIMESTAMP_NTZ,
+    COLOUR          VARCHAR,
+    DECISION        VARCHAR,
+    LOGGED_BY       VARCHAR,
+    LOGGED_AT       TIMESTAMP_NTZ
+);
+
+CREATE TABLE IF NOT EXISTS CORE.CTRL_CONTROL_LOT (
+    LOT_ID         VARCHAR,
+    PARAM_ID       NUMBER,
+    LEVEL_ID       VARCHAR,
+    ASSIGNED_MEAN  FLOAT,
+    ASSIGNED_SD    FLOAT,
+    VALID_FROM     TIMESTAMP_NTZ,
+    VALID_TO       TIMESTAMP_NTZ,
+    SOURCE         VARCHAR,
+    REASON         VARCHAR,
+    CREATED_BY     VARCHAR,
+    CREATED_AT     TIMESTAMP_NTZ
+);
+
 CREATE TABLE IF NOT EXISTS CORE.CTRL_CHART_NOTICE (
     NOTICE_ID   NUMBER AUTOINCREMENT,
     CHART_ID    NUMBER,
@@ -188,6 +227,9 @@ CREATE TABLE IF NOT EXISTS CORE.CTRL_LIMIT_REVISION (
 );
 
 -- Columns added after the first release (idempotent: a no-op on a fresh install).
+ALTER TABLE CORE.DIM_PARAMETER ADD COLUMN IF NOT EXISTS IS_CONTROL_MATERIAL BOOLEAN;
+ALTER TABLE CORE.DIM_PARAMETER ADD COLUMN IF NOT EXISTS EXPECTED_DRIFT BOOLEAN;
+ALTER TABLE CORE.DIM_PARAMETER ADD COLUMN IF NOT EXISTS IS_CUSTOMER_CRITICAL BOOLEAN;
 ALTER TABLE CORE.CTRL_LIMITS ADD COLUMN IF NOT EXISTS BASELINE_FROM TIMESTAMP_NTZ;
 ALTER TABLE CORE.CTRL_LIMITS ADD COLUMN IF NOT EXISTS BASELINE_TO TIMESTAMP_NTZ;
 ALTER TABLE CORE.CTRL_SIGNAL ADD COLUMN IF NOT EXISTS ACKNOWLEDGED_BY VARCHAR;
@@ -211,18 +253,36 @@ CREATE TABLE IF NOT EXISTS CORE.APP_CONFIG (
     VALUE  VARIANT
 );
 
+-- Accounts and logins. The password is never saved, only a salted one-way hash; of a login only a hash of its token is saved.
+CREATE TABLE IF NOT EXISTS CORE.APP_USER (
+    EMAIL          VARCHAR       NOT NULL,
+    FULL_NAME      VARCHAR       NOT NULL,
+    PASSWORD_HASH  VARCHAR       NOT NULL,
+    CREATED_AT     TIMESTAMP_NTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS CORE.APP_SESSION (
+    TOKEN_HASH  VARCHAR       NOT NULL,
+    EMAIL       VARCHAR       NOT NULL,
+    CREATED_AT  TIMESTAMP_NTZ NOT NULL,
+    EXPIRES_AT  TIMESTAMP_NTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS CORE.UPLOADED_READINGS (
     MACHINE_ID  VARCHAR,
     TAG         VARCHAR,
     TS          TIMESTAMP_NTZ,
     VALUE       NUMBER(18,6),
     QUALITY     NUMBER,
-    PRODUCT_ID  VARCHAR
+    PRODUCT_ID  VARCHAR,
+    LOT_ID      VARCHAR
 );
 
 -- ---------------------------------------------------------------- measurement view (uploaded rows only)
 -- Exists from install. When the optional READINGS reference is bound, the reference callback replaces it with
 -- a view that also includes the customer's rows; when the reference is removed, this definition comes back.
+
+ALTER TABLE CORE.UPLOADED_READINGS ADD COLUMN IF NOT EXISTS LOT_ID VARCHAR;
 
 CREATE OR REPLACE VIEW CORE.V_MEASUREMENT AS
 SELECT
@@ -232,12 +292,18 @@ SELECT
     s.PRODUCT_ID                     AS PRODUCT_ID,
     s.TS                             AS MEASURED_AT,
     NULL::VARCHAR                    AS SUBGROUP_ID,
+    s.LOT_ID                         AS LOT_ID,
     NULL::NUMBER                     AS SEQ_IN_SUBGROUP,
     s.VALUE                          AS VALUE,
     s.QUALITY                        AS QUALITY
 FROM CORE.UPLOADED_READINGS s
 LEFT JOIN CORE.DIM_PARAMETER p
        ON p.MACHINE_ID = s.MACHINE_ID AND p.TAG = s.TAG;
+
+-- Every event the charts read: the app's own FACT_EVENT rows. A deployment that has events of its own elsewhere (a machine state stream, say) adds them
+-- here with UNION ALL; nothing else in the app changes.
+CREATE OR REPLACE VIEW CORE.V_EVENT AS
+SELECT EVENT_ID, MACHINE_ID, EVENT_TYPE, STARTED_AT, ENDED_AT, NOTE FROM CORE.FACT_EVENT;
 
 -- ---------------------------------------------------------------- application role
 
@@ -255,12 +321,17 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.DIM_DEFECT_CLASS TO APPLICATI
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.INSPECTION_DEFECT_COUNT TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.MSA_STUDY TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.FACT_MSA_READING TO APPLICATION ROLE app_public;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.AUDIT_LOG TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT ON TABLE CORE.AUDIT_LOG TO APPLICATION ROLE app_public;     
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.CTRL_REACTION_PLAN TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.CTRL_CHART_NOTICE TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT ON TABLE CORE.CTRL_MEASUREMENT_CORRECTION TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT ON TABLE CORE.CTRL_PRECONTROL_DECISION TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT ON TABLE CORE.CTRL_CONTROL_LOT TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.CTRL_LIMIT_REVISION TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.APP_CONFIG TO APPLICATION ROLE app_public;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE CORE.UPLOADED_READINGS TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT ON TABLE CORE.APP_USER TO APPLICATION ROLE app_public;
+GRANT SELECT, INSERT, DELETE ON TABLE CORE.APP_SESSION TO APPLICATION ROLE app_public;
 
 -- ---------------------------------------------------------------- reference callback
 -- Binds the consumer's table to the reference, then creates the view over it. A view is created only once
@@ -285,13 +356,14 @@ BEGIN
                     s.PRODUCT_ID                     AS PRODUCT_ID,
                     s.TS                             AS MEASURED_AT,
                     NULL::VARCHAR                    AS SUBGROUP_ID,
+                    s.LOT_ID                         AS LOT_ID,
                     NULL::NUMBER                     AS SEQ_IN_SUBGROUP,
                     s.VALUE                          AS VALUE,
                     s.QUALITY                        AS QUALITY
                 FROM (
-                    SELECT MACHINE_ID, TAG, TS, VALUE, QUALITY, NULL::VARCHAR AS PRODUCT_ID FROM reference(''READINGS'')
+                    SELECT MACHINE_ID, TAG, TS, VALUE, QUALITY, NULL::VARCHAR AS PRODUCT_ID, NULL::VARCHAR AS LOT_ID FROM reference(''READINGS'')
                     UNION ALL
-                    SELECT MACHINE_ID, TAG, TS, VALUE, QUALITY, PRODUCT_ID FROM CORE.UPLOADED_READINGS
+                    SELECT MACHINE_ID, TAG, TS, VALUE, QUALITY, PRODUCT_ID, LOT_ID FROM CORE.UPLOADED_READINGS
                 ) s
                 LEFT JOIN CORE.DIM_PARAMETER p
                        ON p.MACHINE_ID = s.MACHINE_ID AND p.TAG = s.TAG';
@@ -323,6 +395,7 @@ BEGIN
                     s.PRODUCT_ID                     AS PRODUCT_ID,
                     s.TS                             AS MEASURED_AT,
                     NULL::VARCHAR                    AS SUBGROUP_ID,
+                    s.LOT_ID                         AS LOT_ID,
                     NULL::NUMBER                     AS SEQ_IN_SUBGROUP,
                     s.VALUE                          AS VALUE,
                     s.QUALITY                        AS QUALITY
@@ -344,6 +417,7 @@ BEGIN
                     s.PRODUCT_ID                     AS PRODUCT_ID,
                     s.TS                             AS MEASURED_AT,
                     NULL::VARCHAR                    AS SUBGROUP_ID,
+                    s.LOT_ID                         AS LOT_ID,
                     NULL::NUMBER                     AS SEQ_IN_SUBGROUP,
                     s.VALUE                          AS VALUE,
                     s.QUALITY                        AS QUALITY

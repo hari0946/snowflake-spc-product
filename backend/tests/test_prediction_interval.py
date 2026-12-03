@@ -114,7 +114,7 @@ def test_normality_warning():
     assert pi(np.random.default_rng(2).exponential(size=80)).normality_warning is True
 
 
-def test_stability_gate_is_reserved_and_null():
+def test_stability_gate_is_filled_by_the_service_not_the_pure_function():
     assert pi(SAMPLE_A).stability_gate is None
 
 
@@ -132,9 +132,9 @@ def test_route_sample_a(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"n", "df", "mean", "s", "t_crit", "half_width", "lower", "upper", "inside_spec", "reason_code",
-                      "normality_warning", "stability_gate"}
+                      "normality_warning", "stability_gate", "label", "stability_result"}
     assert (d["n"], d["df"], d["inside_spec"], d["reason_code"], d["normality_warning"], d["stability_gate"]) == \
-        (10, 9, True, None, False, None)
+        (10, 9, True, None, False, "unknown")
     assert_close(d["half_width"], 3.7514, TOL)
     assert_close(d["lower"], 9.7486, TOL)
     assert_close(d["upper"], 17.2514, TOL)

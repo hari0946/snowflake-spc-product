@@ -27,7 +27,8 @@ class ExceptionOut(BaseModel):
 
 class ChartStatusOut(BaseModel):
     chart_id: int | None = None
-    status: Literal["in_control", "signal", "trial"]
+    status: Literal["in_control", "signal", "trial"] | None
+    reason_code: str | None = None          # LIMITS_NOT_FROZEN: no status without frozen limits
     open_signals: int
     last_signal_at: UtcDatetime | None
     window_points: int
@@ -40,6 +41,30 @@ class LineStatusOut(BaseModel):
     open_signals: int
     last_signal_at: UtcDatetime | None
     charts: list[ChartStatusOut]
+
+
+class ChartHealthOut(BaseModel):
+    chart_id: int
+    param_id: int
+    chart_type: str
+    health: Literal["healthy", "unhealthy", "not_checked"]
+    reason: str
+    open_warnings: int
+    last_reading_at: UtcDatetime | None
+    cpk: float | None = None
+    cpk_note: str | None = None
+    oee: float | None = None
+
+
+class MachineHealthOut(BaseModel):
+    line_id: str
+    health: Literal["healthy", "unhealthy", "not_checked"]
+    charts: list[ChartHealthOut]
+    window_points: int
+    max_reading_age_hours: int
+    checked_at: UtcDatetime
+    cpk: float | None = None          # the lowest Cpk among the machine's saved charts whose measurement has specification limits
+    oee: float | None = None          # the lowest ESTIMATE among the machine's saved charts, worked out from the readings
 
 
 class SignalCaseOut(BaseModel):
@@ -175,6 +200,7 @@ class ReviseOut(BaseModel):
     exception: bool
     n_points: int
     valid_from: UtcDatetime
+    widened_after_signals: bool = False       # the new limits are wider than the old ones and signals exist: highlighted for review
     limit_id: int | None = None
     old_limit_id: int | None = None
     limit_status: str | None = None
@@ -188,6 +214,10 @@ class ApproveOut(BaseModel):
 
 
 class ResolutionOut(BaseModel):
+    resolution_source: Literal["declared", "observed"] | None = None
+    resolution_note: str | None = None
+    note: str | None = None
+    reason_code: str | None = None
     resolution_declared: float | None
     increment_observed: float | None
     n_distinct_ranges: int
@@ -224,6 +254,8 @@ class SampleSizeOut(BaseModel):
     recommended_chart: str | None
     n_for_half_chance: int | None = None
     n_for_expected_5: int | None = None
+    laney_suggested: bool = False
+    dispersion_verdict: str | None = None
 
 
 class RunsTestOut(BaseModel):
@@ -234,13 +266,15 @@ class RunsTestOut(BaseModel):
 
 
 class AdjustmentAuditOut(BaseModel):
+    reason_code: str | None = None
+    advisory: str | None = None
     adjustments: int
     unwarranted: int
     unwarranted_rate: float | None
     r1: float | None
     alternation_signals: int
     runs_test: RunsTestOut | None
-    verdict: Literal["ok", "possible_tampering"]
+    verdict: Literal["ok", "possible_tampering"] | None      # None: no adjustment recorded and too few points for any pattern test
     warnings: list[str]
     engineered_adjustments_excluded: int
 
@@ -254,17 +288,22 @@ class MsaStatusEntry(BaseModel):
     study_id: int | None
     study_date: str | None
     expired: bool
+    part_range: float | None = None
+    process_range: float | None = None
+    warnings: list[str] = []
 
 
 class MsaStatusOut(MsaStatusEntry):
     studies: list[MsaStatusEntry]
+    study_kind: Literal["gauge_rr", "attribute_agreement"] = "gauge_rr"
+    attribute_study_ids: list[int] = []
 
 
 class SamplingFrequencyIn(BaseModel):
     chart_id: int | None = None
     design: dict[str, Any] | None = Field(default=None, description="{n, rules: [WE1, ...]} when no chart is given")
     shift_sigma: float | None = Field(default=None, gt=0)
-    interval_s: int | None = Field(default=None, gt=0)
+    interval_s: int | None = Field(default=None, description="sampling interval in seconds; zero or negative -> 422 INVALID_INTERVAL")
     rate_per_h: float | None = Field(default=None, gt=0)
 
 
@@ -282,7 +321,7 @@ class ShiftRowOut(BaseModel):
 
 class SamplingFrequencyOut(BaseModel):
     interval_s: float
-    interval_source: Literal["given", "observed"]
+    interval_source: Literal["given", "observed", "observed_p90"]
     arl0: float
     arl1: float
     hours_between_false_alarms: float
@@ -290,6 +329,7 @@ class SamplingFrequencyOut(BaseModel):
     hours_to_detect_without_correction: float
     units_before_detection: float | None
     expected_nonconforming_units: float | None
+    nonconforming_reason: str | None = None
     false_alarms_per_day: float
     table: list[IntervalRowOut]
     by_shift: list[ShiftRowOut]

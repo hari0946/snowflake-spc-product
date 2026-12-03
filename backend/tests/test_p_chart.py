@@ -103,7 +103,7 @@ def test_trial_series_row_example(monkeypatch):
     assert_close(p[0]["ucl"], 0.1154)
     assert p[0]["lcl"] == 0.0
     assert d["limits"][0]["pbar"] == pytest.approx(0.05) and d["limits"][0]["is_trial"] is True
-    assert d["dispersion"]["verdict"] == "binomial_ok" and d["dispersion"]["df"] == 4 and d["small_count_warning"] is False
+    assert d["dispersion"] is None and d["small_count_warning"] is False             # fewer than 20 samples: trial limits, no dispersion verdict
     assert all(x["signals"] == [] for x in p)
 
 

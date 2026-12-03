@@ -34,3 +34,10 @@ async def run_heavy(fn: Callable[..., Any], *args: Any) -> Any:
     if _pool is None:
         raise RuntimeError("process pool not started")
     return await asyncio.get_running_loop().run_in_executor(_pool, fn, *args)
+
+
+async def run_auto(fn: Callable[..., Any], *args: Any, heavy: bool = False) -> Any:
+    """run_heavy when the work is expected to exceed ~200 ms and the process pool is running, otherwise run_light."""
+    if heavy and _pool is not None:
+        return await run_heavy(fn, *args)
+    return await run_light(fn, *args)

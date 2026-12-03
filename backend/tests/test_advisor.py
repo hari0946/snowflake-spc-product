@@ -74,8 +74,8 @@ def test_normality_uses_shapiro_and_is_deterministic_above_cap():
 
 def test_profile_variable_sample_b_subgroups():
     keys = [f"g{i // 5}" for i in range(20)]
-    p = build_data_profile(var_frame(SAMPLE_B, keys), intent="monitor")
-    assert (p["data_kind"], p["n_points"], p["intent"]) == ("variable", 20, "monitor")
+    p = build_data_profile(var_frame(SAMPLE_B, keys), intent="prioritise")
+    assert (p["data_kind"], p["n_points"], p["intent"]) == ("variable", 20, "prioritise")
     assert (p["n_min"], p["n_max"], p["n_mode"], p["equal_n"], p["n_streams"]) == (5, 5, 5, True, 1)
     assert p["lag1_autocorr"] is None and p["lag1_autocorr_reason_code"] == "N_TOO_SMALL"   # 20 < 30
     assert p["expected_count_per_sample"] is None
@@ -136,7 +136,7 @@ def rule(rule_id, priority, pred, types=("A", "B"), pre=()):
 
 def test_registry_is_valid_and_advice_is_empty_without_rows():
     validate_rules(advisor.ADVICE_RULES)
-    out = advise({"n_points": 5}, [])
+    out = advise({"data_kind": "variable", "n_mode": 5, "n_points": 5}, [])
     assert out == {"recommendations": [], "warnings": [], "rules_version": advisor.ADVICE_RULES_VERSION}
 
 
@@ -147,7 +147,7 @@ def test_advise_orders_by_priority_and_builds_alternatives_and_warnings():
                                                           ("ok", lambda p: (True, "fine"))]),
         rule("R3", 5, lambda p: False),
     ]
-    out = advise({"n_points": 9}, rules)
+    out = advise({"data_kind": "variable", "n_mode": 9, "n_points": 9}, rules)
     assert [r["rule_id"] for r in out["recommendations"]] == ["R1", "R2"]
     r1 = out["recommendations"][0]
     assert r1["chart_types"] == ["A", "B"] and r1["alternatives"] == ["B"] and r1["reason"] == "reason R1"
@@ -166,18 +166,18 @@ def test_validate_rules_rejects_bad_rows():
 # ---- route ----
 
 BODY = {"subject": {"param_id": 1}, "window": {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"},
-        "intent": "monitor"}
+        "intent": "prioritise"}
 
 
 def test_recommend_variable_route(monkeypatch):
     FakeRepo(monkeypatch, values=SAMPLE_A)
-    monkeypatch.setattr(advisor, "ADVICE_RULES", [rule("R1", 1, lambda p: p["data_kind"] == "variable" and p["intent"] == "monitor")])
+    monkeypatch.setattr(advisor, "ADVICE_RULES", [rule("R1", 1, lambda p: p["data_kind"] == "variable" and p["intent"] == "prioritise")])
     with TestClient(app) as c:
         r = c.post("/api/v1/chart-advisor/recommend", json=BODY)
     assert r.status_code == 200, r.text
     d, meta = r.json()["data"], r.json()["meta"]
-    assert d["profile"]["n_points"] == 10 and d["profile"]["data_kind"] == "variable" and d["profile"]["intent"] == "monitor"
-    assert [x["rule_id"] for x in d["recommendations"]] == ["R1"] and d["warnings"] == [] and d["rules_version"] is None
+    assert d["profile"]["n_points"] == 10 and d["profile"]["data_kind"] == "variable" and d["profile"]["intent"] == "prioritise"
+    assert [x["rule_id"] for x in d["recommendations"]] == ["R1"] and d["warnings"] == ["autocorrelation not assessed: fewer than 30 points"] and d["rules_version"] == "v1"
     assert meta["n_used"] == 10
 
 
@@ -191,7 +191,7 @@ def test_recommend_attribute_route(monkeypatch):
     with TestClient(app) as c:
         d = c.post("/api/v1/chart-advisor/recommend", json=body).json()["data"]
     assert d["profile"]["data_kind"] == "attribute" and d["profile"]["expected_count_per_sample"] == 2.0
-    assert d["recommendations"] == []
+    assert [x["rule_id"] for x in d["recommendations"]] == ["CS_MSA", "CS_C_CHART"]          # no gauge study yet, then the C chart (equal units)
 
 
 def test_recommend_errors(monkeypatch):

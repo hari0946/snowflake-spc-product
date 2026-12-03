@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import stats
 
-from app.errors import InsufficientData, PreconditionFailed
+from app.errors import BadArgument, InsufficientData, PreconditionFailed
 from app.spc import subgroups as sg
 
 SIGMA_SHIFT_DEFAULT = 1.5
@@ -23,6 +23,7 @@ class WithinSigma:
     df: float
     estimates: list
     overall_over_within: float | None
+    warnings: list = None              # MR_UNDERSTATES_LONG_TERM for autocorrelated individuals
 
 
 def within_sigma(values, groups=None) -> WithinSigma:
@@ -40,7 +41,15 @@ def within_sigma(values, groups=None) -> WithinSigma:
     e = next(x for x in r.estimates if x.method == m)
     if e.sigma is None:
         raise InsufficientData(len(np.atleast_1d(values)), 2, f"within sigma by {m} is not available ({e.reason_code})")
-    return WithinSigma(m, float(e.sigma), float(e.df), r.estimates, r.overall_over_within)
+    warns = []
+    if m == "mr":
+        x = np.asarray(values, dtype="float64")
+        if len(x) >= 30:
+            d = x - x.mean()
+            den = float(np.sum(d * d))
+            if den > 0 and abs(float(np.sum(d[:-1] * d[1:]) / den)) > 0.5:       # strongly autocorrelated: successive differences are small, MR-bar is too small
+                warns.append("MR_UNDERSTATES_LONG_TERM")
+    return WithinSigma(m, float(e.sigma), float(e.df), r.estimates, r.overall_over_within, warns)
 
 
 def overall_sigma(values, unbiased: bool = False) -> tuple[float, float]:
@@ -58,8 +67,18 @@ def _s(sigma):
     return sigma is not None and sigma > 0
 
 
+def _finite_or_none(name: str, v):
+    """A specification limit / mean / target: None stays None, anything that is not a finite number raises BadArgument (400)."""
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)) or not math.isfinite(v):
+        raise BadArgument(f"{name} must be a finite number, got {v!r}")
+    return float(v)
+
+
 def cpu_and_cpl(mean, sigma, lsl=None, usl=None) -> tuple[float | None, float | None]:
     """(CPU, CPL) = ((USL - mean) / 3 sigma, (mean - LSL) / 3 sigma); a missing limit or sigma = 0 gives None. Negative values are valid."""
+    mean, lsl, usl = _finite_or_none("the mean", mean), _finite_or_none("LSL", lsl), _finite_or_none("USL", usl)
     if not _s(sigma):
         return None, None
     return (None if usl is None else (usl - mean) / (3 * sigma)), (None if lsl is None else (mean - lsl) / (3 * sigma))
@@ -67,8 +86,9 @@ def cpu_and_cpl(mean, sigma, lsl=None, usl=None) -> tuple[float | None, float | 
 
 def cp(sigma, lsl=None, usl=None) -> float | None:
     """(USL - LSL) / (6 sigma); None for a one-sided specification or sigma = 0. USL <= LSL raises ValueError."""
+    lsl, usl = _finite_or_none("LSL", lsl), _finite_or_none("USL", usl)
     if lsl is not None and usl is not None and not usl > lsl:
-        raise ValueError("USL must be above LSL")
+        raise BadArgument("USL must be above LSL")
     if lsl is None or usl is None or not _s(sigma):
         return None
     return (usl - lsl) / (6 * sigma)
@@ -95,6 +115,7 @@ def ppu_ppl_pp_ppk(mean, sigma_o, lsl=None, usl=None) -> dict:
 def cpm_taguchi(mean, sigma, target, lsl=None, usl=None) -> float | None:
     """(USL - LSL) / (6 tau), tau = sqrt(sigma^2 + (mean - T)^2); sigma is overall s ('overall') or within sigma ('within') as chosen by the
     caller. None for a missing target, one-sided specification or tau = 0."""
+    mean, target, lsl, usl, sigma = (_finite_or_none(n, v) for n, v in (("the mean", mean), ("TARGET", target), ("LSL", lsl), ("USL", usl), ("sigma", sigma)))
     if target is None or lsl is None or usl is None:
         return None
     tau = math.sqrt(sigma ** 2 + (mean - target) ** 2)
@@ -103,6 +124,7 @@ def cpm_taguchi(mean, sigma, target, lsl=None, usl=None) -> float | None:
 
 def cpmk(mean, sigma, target, lsl=None, usl=None) -> float | None:
     """min(USL - mean, mean - LSL) / (3 tau); one-sided uses the single distance; None for a missing target or tau = 0."""
+    mean, target, lsl, usl, sigma = (_finite_or_none(n, v) for n, v in (("the mean", mean), ("TARGET", target), ("LSL", lsl), ("USL", usl), ("sigma", sigma)))
     if target is None or (lsl is None and usl is None):
         return None
     tau = math.sqrt(sigma ** 2 + (mean - target) ** 2)
@@ -113,18 +135,22 @@ def cpmk(mean, sigma, target, lsl=None, usl=None) -> float | None:
 
 def capability_ratio_cr(sigma, lsl=None, usl=None) -> float | None:
     """6 sigma / (USL - LSL) = 1 / Cp (sigma = 0 gives 0); None for a one-sided specification."""
+    lsl, usl = _finite_or_none("LSL", lsl), _finite_or_none("USL", usl)
     if lsl is None or usl is None:
         return None
     if not usl > lsl:
-        raise ValueError("USL must be above LSL")
+        raise BadArgument("USL must be above LSL")
     return 6 * sigma / (usl - lsl)
 
 
 def centring_index_k(mean, lsl=None, usl=None) -> dict | None:
     """K = |mean - m| / d with m the specification midpoint and d the half-tolerance, uncapped (K > 1: mean outside the specification, where
     Cpk = Cp (1 - K) is negative). Returns k, k_signed, capability_lost_pct (100 K) or None for a one-sided specification."""
+    mean, lsl, usl = _finite_or_none("the mean", mean), _finite_or_none("LSL", lsl), _finite_or_none("USL", usl)
     if lsl is None or usl is None:
         return None
+    if not usl > lsl:
+        raise BadArgument("USL must be above LSL: the half-tolerance is 0")                # never a division by zero
     m, d = (usl + lsl) / 2, (usl - lsl) / 2
     ks = (mean - m) / d
     return {"k": abs(ks), "k_signed": ks, "capability_lost_pct": 100 * abs(ks), "mean_outside": abs(ks) > 1}
@@ -141,16 +167,16 @@ def z_usl_z_lsl_z_bench(mean, sigma, lsl=None, usl=None) -> dict | None:
     zl = None if lsl is None else (mean - lsl) / sigma
     p = (0.0 if zu is None else float(stats.norm.sf(zu))) + (0.0 if zl is None else float(stats.norm.sf(zl)))
     zb = float(stats.norm.isf(p)) if 0 < p < 1 else None
-    return {"z_usl": zu, "z_lsl": zl, "p_total": p, "z_bench": zb, "z_bench_capped": p == 0.0}
+    return {"z_usl": zu, "z_lsl": zl, "p_total": p, "z_bench": zb, "z_bench_capped": p == 0.0, "z_bench_display": "> 8" if p == 0.0 else None}
 
 
 def sigma_level(z_bench_lt=None, z_bench_st=None, shift: float = SIGMA_SHIFT_DEFAULT) -> dict:
     """Route (a): long-term Z_bench + shift (basis 'long_term'); route (b): short-term Z_bench with no addition (basis 'short_term'). Both given:
     route (a) is used and z_shift_actual = Z_ST - Z_LT is reported. The shift is a convention, never measured."""
-    if not 0.0 <= shift <= 2.0:
-        raise ValueError("the sigma shift must be between 0 and 2")
+    if isinstance(shift, bool) or not isinstance(shift, (int, float)) or not (math.isfinite(shift) and 0.0 <= shift <= 2.0):
+        raise BadArgument("the sigma shift must be a finite number between 0 and 2")
     if z_bench_lt is None and z_bench_st is None:
-        return {"sigma_level": None, "sigma_level_basis": None, "shift_convention": shift, "z_shift_actual": None}
+        return {"sigma_level": None, "sigma_level_basis": None, "shift_convention": shift, "z_shift_actual": None, "sigma_level_display": "> 6"}
     actual = None if z_bench_lt is None or z_bench_st is None else z_bench_st - z_bench_lt
     if z_bench_lt is not None:
         return {"sigma_level": z_bench_lt + shift, "sigma_level_basis": "long_term", "shift_convention": shift, "z_shift_actual": actual}
@@ -160,8 +186,8 @@ def sigma_level(z_bench_lt=None, z_bench_st=None, shift: float = SIGMA_SHIFT_DEF
 def z_shift(z_st: float, shift: float = SIGMA_SHIFT_DEFAULT, z_bench_overall: float | None = None) -> dict:
     """Conventional Z_LT = Z_ST - shift (shift in 0..2, else ValueError) with its PPM = 1e6 sf(Z_LT); when the measured overall Z_bench is given
     it is reported as z_lt_measured with the actual shift Z_ST - Z_LT."""
-    if not 0.0 <= shift <= 2.0:
-        raise ValueError("the sigma shift must be between 0 and 2")
+    if isinstance(shift, bool) or not isinstance(shift, (int, float)) or not (math.isfinite(shift) and 0.0 <= shift <= 2.0):
+        raise BadArgument("the sigma shift must be a finite number between 0 and 2")
     lt = z_st - shift
     out = {"z_st": z_st, "z_lt_conventional": lt, "ppm_lt_conventional": float(1e6 * stats.norm.sf(lt)), "shift_convention": shift,
            "z_shift_actual": None, "z_lt_measured": None, "ppm_lt_measured": None}
@@ -172,7 +198,7 @@ def z_shift(z_st: float, shift: float = SIGMA_SHIFT_DEFAULT, z_bench_overall: fl
 
 # ------------------------------------------------------------------ 33-35 PPM and yield
 
-def observed_parts_per_million(values, lsl=None, usl=None, confidence: float = 0.95, n_excluded_out_of_spec: int = 0) -> dict:
+def observed_parts_per_million(values, lsl=None, usl=None, confidence: float = 0.95, n_excluded_out_of_spec: int = 0, excluded_out_of_spec_ids=None) -> dict:
     """Counts outside the specification (strict inequalities: a reading on a limit conforms), PPM below / above / total and the exact
     Clopper-Pearson upper bound Beta^-1(confidence; k + 1, n - k) of the proportion (ppm_upper_95). n = 0 -> InsufficientData; no limits -> 409."""
     x = np.asarray(values, dtype="float64")
@@ -186,12 +212,14 @@ def observed_parts_per_million(values, lsl=None, usl=None, confidence: float = 0
     k = nb + na
     upper = 1.0 if k == n else float(stats.beta.ppf(confidence, k + 1, n - k))
     return {"n": n, "n_below": nb, "n_above": na, "ppm_below": 1e6 * nb / n, "ppm_above": 1e6 * na / n, "ppm_total": 1e6 * k / n,
-            "ppm_upper_95": 1e6 * upper, "confidence": confidence, "n_excluded_out_of_spec": n_excluded_out_of_spec}
+            "ppm_upper_95": 1e6 * upper, "confidence": confidence, "n_excluded_out_of_spec": n_excluded_out_of_spec,
+            "excluded_out_of_spec_ids": list(excluded_out_of_spec_ids or []), "zero_found": k == 0}
 
 
 def expected_parts_per_million(mean, sigma, lsl=None, usl=None) -> dict:
     """Normal-model PPM below / above / total with cdf and sf on the correct tail. sigma = 0: 0 PPM if the mean is inside, 1e6 if outside
     (flagged zero_sigma)."""
+    mean, sigma, lsl, usl = (_finite_or_none(n, v) for n, v in (("the mean", mean), ("sigma", sigma), ("LSL", lsl), ("USL", usl)))
     if not sigma > 0:
         b = 1e6 if lsl is not None and mean < lsl else 0.0
         a = 1e6 if usl is not None and mean > usl else 0.0
@@ -219,8 +247,10 @@ def dpu_dpo_dpmo(defects: float, units: float, opportunities: float | None, shif
     """DPU = D/U, DPO = D/(U O), DPMO = 1e6 DPO, Poisson first-pass yield e^-DPU, Z_LT = isf(DPO) and sigma level Z_LT + shift. O null or 0 gives
     DPO / DPMO / Z None with reason OPPORTUNITIES_REQUIRED; DPO > 1 is flagged OPPORTUNITY_COUNT_TOO_LOW (no Z); D = 0 gives the 95 % upper
     bound 3/(U O) x 1e6 in `dpmo_upper_95`."""
-    if defects < 0 or not units > 0:
-        raise ValueError("defects must be >= 0 and units > 0")
+    if isinstance(defects, bool) or not isinstance(defects, (int, float, np.integer, np.floating)) or not math.isfinite(defects) or defects < 0 or defects != int(defects):
+        raise BadArgument("defects must be a whole number >= 0")
+    if isinstance(units, bool) or not isinstance(units, (int, float, np.integer, np.floating)) or not math.isfinite(units) or not units > 0:
+        raise BadArgument("units must be a finite number > 0")
     dpu = defects / units
     out = {"defects": defects, "units": units, "opportunities_per_unit": opportunities, "dpu": dpu, "dpo": None, "dpmo": None, "z_lt": None,
            "sigma_level": None, "fpy_poisson": math.exp(-dpu), "reason_code": None, "dpmo_upper_95": None}
@@ -257,8 +287,12 @@ def first_pass_yield_rolled_throughput_yield(steps) -> dict:
         fpys.append(g / u)
     if any(f is None for f in fpys):
         return {"fpy": fpys, "m": len(steps), "rty": None, "normalised_yield": None, "worst_step": None, "reason_code": "MISSING_STEP"}
-    rty = float(np.prod(fpys))
-    return {"fpy": fpys, "m": len(steps), "rty": rty, "normalised_yield": rty ** (1 / len(steps)) if rty > 0 else 0.0,
+    if any(f == 0.0 for f in fpys):
+        rty, norm_y = 0.0, 0.0
+    else:
+        log_rty = float(np.sum(np.log(fpys)))                                  # log-sum: 500 steps at 0.99 or 5,000 at 0.9 do not underflow in the sum
+        rty, norm_y = float(math.exp(log_rty)), float(math.exp(log_rty / len(steps)))
+    return {"fpy": fpys, "m": len(steps), "rty": rty, "normalised_yield": norm_y,
             "worst_step": int(np.argmin(fpys)), "reason_code": None}
 
 
@@ -311,12 +345,15 @@ def percentile_method_non_normal(values, lsl=None, usl=None, method: str = "auto
         params = {"loc": p[0], "scale": p[1]} if dist == "norm" else {"shape": p[0], "loc": p[1], "scale": p[2]}
         gof = float(stats.kstest(x, d(*p).cdf).pvalue)
         ex = 1e6 * ((float(d.cdf(lsl, *p)) if lsl is not None else 0.0) + (float(d.sf(usl, *p)) if usl is not None else 0.0))
+    extrapolated = [name for name, v, beyond in (("q_low", ql, ql < float(x.min())), ("q_high", qh, qh > float(x.max()))) if beyond] if method == "fitted" else []
     pp = None if lsl is None or usl is None or not qh > ql else (usl - lsl) / (qh - ql)
     ppu = None if usl is None or not qh > med else (usl - med) / (qh - med)
     ppl = None if lsl is None or not med > ql else (med - lsl) / (med - ql)
     ks = [v for v in (ppu, ppl) if v is not None]
     return {"n": n, "method": method, "distribution": dist, "params": params, "q_low": ql, "median": med, "q_high": qh, "pp": pp, "ppu": ppu,
-            "ppl": ppl, "ppk": min(ks) if ks else None, "expected_ppm": ex, "gof_p": gof}
+            "ppl": ppl, "ppk": min(ks) if ks else None, "expected_ppm": ex, "gof_p": gof,
+            "extrapolated_quantiles": extrapolated,            # a fitted tail quantile beyond the observed range: an extrapolation, not data
+            "warnings": (["POOR_FIT"] if gof is not None and gof < 0.05 else []) + (["QUANTILE_EXTRAPOLATED"] if extrapolated else [])}
 
 
 # ------------------------------------------------------------------ 39 Box-Cox
@@ -325,16 +362,55 @@ BC_CONVENIENT = (-1.0, -0.5, 0.0, 0.5, 1.0, 2.0)
 
 
 def box_cox(x, lam: float) -> np.ndarray:
+    """(x^lam - 1) / lam through expm1(lam ln x) / lam (ln x for lam = 0): no precision loss for lam near 0 (1e-9) or large |lam| (-5)."""
     x = np.asarray(x, dtype="float64")
-    return np.log(x) if lam == 0 else (x ** lam - 1.0) / lam
+    lx = np.log(x)
+    if abs(lam) < 1e-12:
+        return lx
+    with np.errstate(over="ignore", invalid="ignore"):
+        return np.expm1(lam * lx) / lam
 
 
-def _bc_mle(x: np.ndarray) -> float:
+def box_cox_inverse(y, lam: float) -> np.ndarray:
+    """Back-transform of box_cox: exp(y) for lambda = 0, else (lambda y + 1)^(1 / lambda)."""
+    y = np.asarray(y, dtype="float64")
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        if abs(lam) < 1e-12:
+            out = np.exp(y)
+        else:
+            base = lam * y + 1.0
+            out = np.where(base > 0, np.power(np.where(base > 0, base, 1.0), 1.0 / lam), np.nan)        # beyond the valid range: NaN, never an error
+    return np.where(np.isfinite(out), out, np.nan)
+
+
+def box_cox_inverse_checked(y, lam: float) -> dict:
+    """Inverse with a reason: values outside the valid range (lam y + 1 <= 0) come back null with reason_code OUT_OF_VALID_RANGE."""
+    v = box_cox_inverse(y, lam)
+    bad = bool(np.any(np.isnan(v)))
+    return {"values": [None if np.isnan(t) else float(t) for t in np.atleast_1d(v)], "reason_code": "OUT_OF_VALID_RANGE" if bad else None}
+
+
+BC_MAX_SECONDS = 20.0        # wall-clock budget of the lambda search
+BC_MAX_ITERATIONS = 500      # iteration cap of the refinement
+
+
+def _bc_mle(x: np.ndarray, max_seconds: float = BC_MAX_SECONDS) -> float:
+    import time
     from scipy.optimize import minimize_scalar
+    from app.errors import OptimiserFailed
+    deadline = time.monotonic() + max_seconds
+
+    def llf(l):
+        if time.monotonic() >= deadline:
+            raise OptimiserFailed(f"the Box-Cox search exceeded its {max_seconds:g} s budget", "TIMEOUT")
+        v = float(stats.boxcox_llf(l, x))
+        if not np.isfinite(v):
+            raise OptimiserFailed("the Box-Cox log-likelihood is not finite", "NON_FINITE")
+        return v
     grid = np.linspace(-5, 5, 201)
-    start = grid[int(np.argmax([stats.boxcox_llf(g, x) for g in grid]))]
-    r = minimize_scalar(lambda l: -stats.boxcox_llf(l, x), bounds=(max(-5, start - 0.05), min(5, start + 0.05)), method="bounded",
-                        options={"xatol": 1e-10})
+    start = grid[int(np.argmax([llf(g) for g in grid]))]
+    r = minimize_scalar(lambda l: -llf(l), bounds=(max(-5, start - 0.05), min(5, start + 0.05)), method="bounded",
+                        options={"xatol": 1e-10, "maxiter": BC_MAX_ITERATIONS})
     return float(r.x)
 
 
@@ -348,7 +424,8 @@ def box_cox_transformation(values, shift: float = 0.0, min_n: int = 30) -> dict:
         raise InsufficientData(len(x), min_n)
     bad = int(np.sum(~(x > 0)))
     if bad:
-        raise PreconditionFailed("NON_POSITIVE_DATA", f"{bad} readings are not positive; configure a shift", n_offending=bad)
+        from app.errors import NonPositiveData
+        raise NonPositiveData(f"{bad} readings are not positive; configure a shift (it is stored with the model)", n_offending=bad, shift=shift)
     lam = _bc_mle(x)
     ll = float(stats.boxcox_llf(lam, x))
     cut = ll - stats.chi2.ppf(0.95, 1) / 2
@@ -373,6 +450,10 @@ def johnson_transform(x, family: str, gamma: float, eta: float, eps: float, lam:
     """z = gamma + eta f((x - eps) / lam): SU asinh; SL (lam unused) ln(x - eps); SB ln((x - eps) / (lam + eps - x)). Values outside the support
     (x <= eps for SL, outside (eps, eps + lam) for SB) give NaN."""
     x = np.asarray(x, dtype="float64")
+    if family not in ("SU", "SL", "SB"):
+        raise BadArgument(f"family must be SU, SL or SB, got {family!r}")
+    if not (np.isfinite(eta) and eta > 0) or (family != "SL" and not (np.isfinite(lam) and lam > 0)):
+        raise BadArgument(f"an invalid Johnson model is rejected: eta must be > 0 and lambda > 0 (eta {eta!r}, lambda {lam!r})")
     with np.errstate(all="ignore"):
         if family == "SU":
             return gamma + eta * np.arcsinh((x - eps) / lam)
@@ -381,6 +462,18 @@ def johnson_transform(x, family: str, gamma: float, eta: float, eps: float, lam:
         if family == "SB":
             ok = (x > eps) & (x < eps + lam)
             return np.where(ok, gamma + eta * np.log((x - eps) / (lam + eps - x)), np.nan)
+    raise ValueError("family must be SU, SL or SB")
+
+
+def johnson_inverse(z, family: str, gamma: float, eta: float, eps: float, lam: float):
+    """x from z = gamma + eta f((x - eps) / lam): SU eps + lam sinh(u); SL eps + exp(u); SB eps + lam / (1 + exp(-u)), u = (z - gamma) / eta."""
+    u = (np.asarray(z, dtype="float64") - gamma) / eta
+    if family == "SU":
+        return eps + lam * np.sinh(u)
+    if family == "SL":
+        return eps + np.exp(u)
+    if family == "SB":
+        return eps + lam / (1.0 + np.exp(-u))
     raise ValueError("family must be SU, SL or SB")
 
 
@@ -445,6 +538,18 @@ def _jfit(x: np.ndarray, z: float):
     return ("SB", gam, eta, eps, lam) if lam > 0 and eta > 0 else None
 
 
+def _sl_mle(x: np.ndarray):
+    """Shifted lognormal by maximum likelihood: z = gamma + eta ln(x - eps), eta = 1 / sigma, gamma = -eta ln(scale). None when no shift below the data exists."""
+    try:
+        s, loc, scale = stats.lognorm.fit(x)
+    except Exception:
+        return None
+    if not (np.isfinite([s, loc, scale]).all() and s > 0 and scale > 0 and loc < float(x.min())):
+        return None
+    eta = 1.0 / s
+    return ("SL", -eta * math.log(scale), eta, float(loc), 1.0)
+
+
 def johnson_transformation(values, lsl=None, usl=None, target=None, min_n: int = 50) -> dict:
     """Fit the Johnson system: for z in 0.25 .. 1.25 estimate (family, gamma, eta, eps, lambda) from four symmetric quantiles (QR = m n / p^2: SB
     if < 1, SL if = 1, SU if > 1), keep the fit whose transformed data has the largest Anderson-Darling p, accept only if p > 0.10 (else 409
@@ -454,7 +559,16 @@ def johnson_transformation(values, lsl=None, usl=None, target=None, min_n: int =
     if len(x) < min_n:
         raise InsufficientData(len(x), min_n)
     best = None
+    sl = _sl_mle(x)                     # SL is the simplest family (3 parameters): taken whenever it gives an adequate normal fit
+    if sl is not None:
+        t = johnson_transform(x, *sl)
+        if np.all(np.isfinite(t)) and t.std() > 0:
+            p_sl = anderson_darling_p(t)
+            if p_sl > 0.10:
+                best = (p_sl, 0.0, sl)
     for z in (0.25, 0.5, 0.75, 1.0, 1.25):
+        if best is not None and best[1] == 0.0:
+            break
         f = _jfit(x, z)
         if f is None:
             continue
@@ -503,7 +617,8 @@ def capability_for_count_data(model: str, counts, sizes, confidence: float = 0.9
         hi = 1.0 if D == N else float(stats.beta.ppf(1 - a / 2, D + 1, N - D))
         z = float(stats.norm.isf(p)) if 0 < p < 1 else None
         return {**base, "p_bar": p, "dpu": None, "pct_defective": 100 * p, "ppm": 1e6 * p, "ci_lower": lo, "ci_upper": hi, "z": z,
-                "sigma_level_conventional": None if z is None else z + shift, "yield_poisson": None}
+                "sigma_level_conventional": None if z is None else z + shift, "yield_poisson": None,
+                "zero_found": D == 0, "upper_bound_only": D == 0, "z_non_positive": z is not None and z <= 0}
     if model == "poisson":
         u = D / N
         lo = 0.0 if D == 0 else float(stats.chi2.ppf(a / 2, 2 * D) / (2 * N))
@@ -520,9 +635,13 @@ def capability_confidence_intervals(value: float, kind: str, n: int, nu: float, 
     z sqrt(1 / (9 n) + value^2 / (2 nu)). interval 'lower' returns the one-sided lower bound only (a, z_{1-a} instead of a/2). n = number of
     readings, nu the degrees of freedom of the sigma used (non-integer allowed). low_n flags n < 30."""
     if kind not in ("cp", "cpk") or interval not in ("two_sided", "lower"):
-        raise ValueError("kind is cp or cpk; interval is two_sided or lower")
-    if not 0 < confidence < 1 or n < 1 or not nu > 0:
-        raise ValueError("confidence must be in (0, 1), n >= 1 and nu > 0")
+        raise BadArgument("kind is cp or cpk; interval is two_sided or lower")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 < confidence < 1:
+        raise BadArgument(f"confidence must be strictly between 0 and 1, got {confidence!r}")
+    if not (isinstance(n, (int, float, np.integer)) and n >= 1):
+        raise BadArgument("n must be >= 1")
+    if not (isinstance(nu, (int, float, np.integer, np.floating)) and nu > 0):
+        raise InsufficientData(int(n), int(n), "the degrees of freedom nu must be above 0")
     a = 1 - confidence
     tail = a if interval == "lower" else a / 2
     if kind == "cp":
@@ -531,8 +650,10 @@ def capability_confidence_intervals(value: float, kind: str, n: int, nu: float, 
     else:
         half = stats.norm.ppf(1 - tail) * math.sqrt(1 / (9 * n) + value ** 2 / (2 * nu))
         lo, hi = value - half, None if interval == "lower" else value + half
+    if not (math.isfinite(lo) and (hi is None or math.isfinite(hi))):
+        return {"lower": None, "upper": None, "confidence": confidence, "interval_type": interval, "low_n": n < 30, "reason_code": "QUANTILE_UNDEFINED"}
     return {"lower": float(lo), "upper": None if hi is None else float(hi), "confidence": confidence, "interval_type": interval,
-            "low_n": n < 30}
+            "low_n": n < 30, "reason_code": None}
 
 
 # ------------------------------------------------------------------ 43 Taguchi
@@ -548,15 +669,19 @@ def taguchi_loss_function(target: float, limit_low: float | None = None, limit_h
             return None
         d = abs(limit - target)
         if d == 0:
-            raise ValueError("a limit equal to the target gives a zero-width tolerance")
+            raise BadArgument("a limit equal to the target gives a zero-width tolerance")
         if cost is None:
             raise PreconditionFailed("COST_REQUIRED", "The cost at the specification limit is required")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float, np.integer, np.floating)) or not math.isfinite(cost) or cost < 0:
+            raise BadArgument(f"the cost at a limit must be a finite number >= 0, got {cost!r}")
         return cost / d ** 2
+    if target is None:
+        raise PreconditionFailed("TARGET_REQUIRED", "The Taguchi loss function needs the TARGET")
     kl, kh = kof(limit_low, cost_low), kof(limit_high, cost_high)
     if kl is None and kh is None:
         raise PreconditionFailed("SPEC_REQUIRED", "At least one specification limit is required")
     kl_eff, kh_eff = (kl if kl is not None else kh), (kh if kh is not None else kl)
-    out = {"k_low": kl, "k_high": kh}
+    out = {"k_low": kl, "k_high": kh, "label": "model, not booked cost"}
     if y is not None:
         out["loss"] = (kl_eff if y < target else kh_eff) * (y - target) ** 2
     if values is not None:

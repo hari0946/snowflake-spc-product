@@ -1,3 +1,4 @@
+from app.errors import InvalidInterval
 import math
 
 import pandas as pd
@@ -55,7 +56,7 @@ def test_96_ats():
     b = rl.average_time_to_signal(2, 3600, 600)
     assert b["ats_seconds"] == 7200 and b["ats_mid_interval_seconds"] == 5400 and b["units_at_risk"] == 1200
     assert rl.average_time_to_signal(2, 3600, 600, 0.05)["nonconforming_at_risk"] == pytest.approx(60)
-    with pytest.raises(ValueError):
+    with pytest.raises(InvalidInterval):
         rl.average_time_to_signal(2, 0)
     assert rl.human_duration(30) == "30 s" and rl.human_duration(600) == "10.0 min"
 

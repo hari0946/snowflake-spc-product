@@ -63,8 +63,10 @@ def test_n_out_of_range_or_not_integer(bad):
         c.d2(bad)
 
 
-def test_integer_valued_float_and_numpy_int_accepted():
-    assert c.d2(5.0) == c.d2(5) == c.d2(np.int64(5))
+def test_numpy_int_accepted_and_float_keys_rejected():
+    assert c.d2(np.int64(5)) == c.d2(5)
+    with pytest.raises(ValueError):                         # guardrail 26.5: the lookup key is an integer, 5.0 is not one
+        c.d2(5.0)
 
 
 def test_tables_are_read_only():

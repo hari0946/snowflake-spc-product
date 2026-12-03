@@ -1,5 +1,6 @@
 """In-memory stand-in for app.db.repo used by route tests (no database)."""
 import json
+from datetime import datetime
 
 import pandas as pd
 
@@ -12,7 +13,7 @@ def measurements_frame(values, start="2026-01-01 00:00:00", step_minutes=1, firs
         "MEASUREMENT_ID": [first_id + i for i in range(len(values))],
         "PARAM_ID": 1, "MACHINE_ID": "M1", "PRODUCT_ID": None,
         "MEASURED_AT": [t0 + pd.Timedelta(minutes=step_minutes * i) for i in range(len(values))],
-        "SUBGROUP_ID": None, "SEQ_IN_SUBGROUP": None,
+        "SUBGROUP_ID": None, "SEQ_IN_SUBGROUP": None, "LOT_ID": "L1",
         "VALUE": [float(v) for v in values], "QUALITY": 192,
     })
     df["MEASURED_AT"] = pd.to_datetime(df["MEASURED_AT"])  # keeps datetime64 dtype even when empty
@@ -48,11 +49,13 @@ class FakeRepo:
         self.uploads = []            # (frame, replace) passed to upload_readings
         self.upload_error = None
         self.stored_signals = []     # rows as insert_signals receives them
+        self.precontrol_log = []     # rows insert_precontrol_decisions receives
+        self.corrections = []        # (measurement_id, original, new, reason, by, at) as insert_correction receives them
         self.signal_calls = []
         monkeypatch.setenv("APP_CONFIG", json.dumps({"GOOD_QUALITY_CODES": [192]}))
-        for name in ("fetch_parameter", "fetch_chart", "fetch_measurements", "select_exclusion_ids",
+        for name in ("update_parameter_flags", "update_parameter_spec", "insert_msa_study", "fetch_parameter", "fetch_chart", "fetch_measurements", "select_exclusion_ids", "select_corrections", "insert_correction", "insert_precontrol_decisions", "insert_event",
                      "fetch_limits", "insert_limits", "insert_chart", "fetch_chart_rules", "insert_signals",
-                     "fetch_signals", "fetch_inspections", "upload_readings", "fetch_events",
+                     "fetch_signals", "fetch_inspections", "upload_readings", "upload_inspections", "upload_events", "upload_defects", "upload_defect_records", "fetch_account", "create_account", "create_session", "fetch_session", "delete_session", "fetch_events",
                      "select_exclusion_reasons", "fetch_measurement", "set_exclusion", "clear_exclusion",
                      "update_chart_config", "fetch_defect_classes", "fetch_defect_counts", "fetch_msa_study", "replace_chart_rules", "insert_audit", "fetch_signal", "acknowledge_signal"):
             monkeypatch.setattr(repo, name, getattr(self, "_" + name))
@@ -60,7 +63,7 @@ class FakeRepo:
     async def _fetch_parameter(self, param_id):
         ok = self.parameter and (param_id == 1 or param_id in getattr(self, "values_by_param", {}))
         row = {"PARAM_ID": param_id, "MACHINE_ID": "M1", "TAG": "T1", "UOM": "mm", "LSL": 1.0, "USL": 9.0,
-               "TARGET": None, "RESOLUTION": 0.01, "IS_ONE_SIDED": False} if ok else None
+               "TARGET": None, "RESOLUTION": 0.01, "IS_ONE_SIDED": False, "IS_CONTROL_MATERIAL": False, "EXPECTED_DRIFT": False, "IS_CUSTOMER_CRITICAL": False} if ok else None
         if row is not None and param_id in getattr(self, "param_specs", {}):
             row.update(self.param_specs[param_id])
         if row is not None:
@@ -95,6 +98,8 @@ class FakeRepo:
         return repo.FrameResult(df, "q-limits")
 
     async def _insert_limits(self, **kw):
+        if kw.get("only_if_none_open") and any(r.get("LOCKED_BY") and r.get("VALID_TO") is None for r in self.limits if r.get("CHART_ID") == kw["chart_id"]):
+            return repo.InsertLimitsResult(None, "q-insert-limits")
         self.inserted_limits.append(kw)
         lid = 500 + len(self.inserted_limits)
         self.limits.append({"LIMIT_ID": lid, "CHART_ID": kw["chart_id"], "CL": kw["cl"], "UCL": kw["ucl"],
@@ -172,6 +177,71 @@ async def _upload_readings(self, frame, replace=False):
 FakeRepo._upload_readings = _upload_readings
 
 
+async def _upload_inspections(self, frame):
+    if self.upload_error is not None:
+        raise self.upload_error
+    self.inspection_uploads = getattr(self, "inspection_uploads", []) + [frame]
+    pairs = list(frame[["MACHINE_ID", "TAG"]].drop_duplicates().itertuples(index=False, name=None))
+    params = [{"param_id": 10 + i, "machine_id": m, "tag": t} for i, (m, t) in enumerate(pairs)]
+    return repo.UploadResult(len(frame), params, frame["TS"].min().to_pydatetime(), frame["TS"].max().to_pydatetime(), "q-upload")
+
+
+FakeRepo._upload_inspections = _upload_inspections
+
+
+def _records(kind, first, items):
+    async def upload(self, frame):
+        if self.upload_error is not None:
+            raise self.upload_error
+        setattr(self, f"{kind}_uploads", getattr(self, f"{kind}_uploads", []) + [frame])
+        return repo.RecordsUploadResult(len(frame), items, frame[first].min().to_pydatetime(), frame[first].max().to_pydatetime(), "q-upload")
+    return upload
+
+
+async def _upload_defect_records(self, inspections, events, defects):
+    if self.upload_error is not None:
+        raise self.upload_error
+    self.record_uploads = getattr(self, "record_uploads", []) + [(inspections, events, defects)]
+    parts = [f for f in (inspections, events, defects) if f is not None]
+    return repo.RecordsUploadResult(sum(len(f) for f in parts), ["inspections of M1 / T1"], datetime(2026, 1, 1), datetime(2026, 1, 2), "q-upload")
+
+
+FakeRepo._upload_defect_records = _upload_defect_records
+
+
+async def _fetch_account(self, email):
+    return repo.DictResult(self.__dict__.setdefault("accounts", {}).get(email), "q-account")
+
+
+async def _create_account(self, email, name, password_hash, at):
+    accounts = self.__dict__.setdefault("accounts", {})
+    if email in accounts:
+        return False
+    accounts[email] = {"EMAIL": email, "FULL_NAME": name, "PASSWORD_HASH": password_hash}
+    return True
+
+
+async def _create_session(self, token_hash, email, at, expires):
+    self.__dict__.setdefault("sessions", {})[token_hash] = (email, expires)
+
+
+async def _fetch_session(self, token_hash, now):
+    found = self.__dict__.setdefault("sessions", {}).get(token_hash)
+    if found is None or found[1] <= now:
+        return repo.DictResult(None, "q-session")
+    return repo.DictResult({"EMAIL": found[0], "FULL_NAME": self.__dict__["accounts"][found[0]]["FULL_NAME"]}, "q-session")
+
+
+async def _delete_session(self, token_hash):
+    self.__dict__.setdefault("sessions", {}).pop(token_hash, None)
+
+
+FakeRepo._fetch_account, FakeRepo._create_account, FakeRepo._create_session, FakeRepo._fetch_session, FakeRepo._delete_session = (
+    _fetch_account, _create_account, _create_session, _fetch_session, _delete_session)
+FakeRepo._upload_events = _records("events", "STARTED_AT", ["M1 / BREAKDOWN"])
+FakeRepo._upload_defects = _records("defects", "TS", ["M1 / CHECK: SCRATCH"])
+
+
 async def _fetch_events(self, machine_id, from_ts, to_ts):
     cols = ["EVENT_ID", "MACHINE_ID", "EVENT_TYPE", "STARTED_AT", "ENDED_AT", "NOTE"]
     df = pd.DataFrame(self.events, columns=cols)
@@ -191,7 +261,7 @@ async def _select_exclusion_reasons(self, param_id, t_from, t_to, machine_id, pr
 async def _fetch_measurement(self, measurement_id):
     known = {1000 + i for i in range(len(self.values))}
     row = {"MEASUREMENT_ID": measurement_id, "PARAM_ID": 1, "MACHINE_ID": "M1", "PRODUCT_ID": "P1",
-           "MEASURED_AT": pd.Timestamp("2026-01-01"), "VALUE": 1.0, "QUALITY": 192} if measurement_id in known else None
+           "MEASURED_AT": pd.Timestamp("2026-01-01"), "VALUE": float(self.values[measurement_id - 1000]), "QUALITY": 192} if measurement_id in known else None
     return repo.DictResult(row, "q-meas-one")
 
 
@@ -478,9 +548,39 @@ async def _fetch_notices(self, chart_id):
     return repo.FrameResult(pd.DataFrame(rows, columns=["NOTICE_ID", "CHART_ID", "LIMIT_ID", "KIND", "DETAILS", "CREATED_AT", "CREATED_BY"]), "q-notices")
 
 
+async def _replace_defect_classes(self, param_id, classes):
+    for name, weight in classes:
+        for i, (cid, n, _w) in enumerate(self.defect_classes):
+            if n == name:
+                self.defect_classes[i] = (cid, n, weight)
+                break
+        else:
+            self.defect_classes.append((max([c[0] for c in self.defect_classes], default=0) + 1, name, weight))
+    return repo.DictResult({"rows": list(self.defect_classes)}, "q-dc")
+
+
+FakeRepo._replace_defect_classes = _replace_defect_classes
+
+
+async def _insert_control_lot(self, param_id, row, created_by, created_at):
+    self.control_lots.append({"LOT_ID": row["lot_id"], "PARAM_ID": param_id, "LEVEL_ID": row["level_id"], "ASSIGNED_MEAN": row["assigned_mean"], "ASSIGNED_SD": row["assigned_sd"],
+                              "VALID_FROM": row.get("valid_from"), "VALID_TO": row.get("valid_to"), "SOURCE": row.get("source"), "REASON": row["reason"], "CREATED_BY": created_by,
+                              "CREATED_AT": pd.Timestamp("2026-01-01") + pd.Timedelta(seconds=len(self.control_lots))})
+    return repo.DictResult({"inserted": 1}, "q-cl")
+
+
+async def _fetch_control_lots(self, param_id):
+    cols = ["LOT_ID", "PARAM_ID", "LEVEL_ID", "ASSIGNED_MEAN", "ASSIGNED_SD", "VALID_FROM", "VALID_TO", "SOURCE", "REASON", "CREATED_BY", "CREATED_AT"]
+    rows = [r for r in self.control_lots if r["PARAM_ID"] == param_id][::-1]
+    return repo.FrameResult(pd.DataFrame(rows, columns=cols), "q-cl")
+
+
+FakeRepo._insert_control_lot, FakeRepo._fetch_control_lots = _insert_control_lot, _fetch_control_lots
+
+
 async def _fetch_audit_by_action(self, action):
-    rows = [{"EVENT_AT": pd.Timestamp("2026-01-01"), "ACTOR": a["actor"], "ACTOR_ROLE": a["role"], "ACTION": a["action"], "ENTITY_TYPE": a["entity_type"], "ENTITY_ID": a["entity_id"],
-             "DETAILS": a["details"]} for a in self.audit_log if a["action"] == action]
+    rows = [{"EVENT_AT": pd.Timestamp("2026-01-01") + pd.Timedelta(seconds=i), "ACTOR": a["actor"], "ACTOR_ROLE": a["role"], "ACTION": a["action"], "ENTITY_TYPE": a["entity_type"], "ENTITY_ID": a["entity_id"],
+             "DETAILS": a["details"]} for i, a in enumerate(self.audit_log) if a["action"] == action][::-1]     # newest first, like the table
     return repo.FrameResult(pd.DataFrame(rows, columns=["EVENT_AT", "ACTOR", "ACTOR_ROLE", "ACTION", "ENTITY_TYPE", "ENTITY_ID", "DETAILS"]), "q-audit-by")
 
 
@@ -492,9 +592,71 @@ _init2 = FakeRepo.__init__
 
 def _init3(self, monkeypatch, *a, **k):
     self.notices = []
+    self.control_lots = []
     _init2(self, monkeypatch, *a, **k)
+    monkeypatch.setattr(repo, "replace_defect_classes", self._replace_defect_classes)
+    monkeypatch.setattr(repo, "insert_control_lot", self._insert_control_lot)
+    monkeypatch.setattr(repo, "fetch_control_lots", self._fetch_control_lots)
     for name in ("insert_notice", "fetch_notices", "fetch_audit_by_action"):
         monkeypatch.setattr(repo, name, getattr(self, "_" + name))
 
 
 FakeRepo.__init__ = _init3
+
+
+async def _select_corrections(self, param_id, t_from, t_to, machine_id, product_id):
+    latest = {}
+    for mid, _o, new, *_ in self.corrections:
+        latest[mid] = new
+    return repo.FrameResult(pd.DataFrame({"MEASUREMENT_ID": pd.Series(list(latest), dtype="int64"), "NEW_VALUE": pd.Series(list(latest.values()), dtype="float64")}), "q-corr")
+
+
+async def _insert_correction(self, measurement_id, original_value, new_value, reason, corrected_by, corrected_at):
+    self.corrections.append((measurement_id, original_value, new_value, reason, corrected_by, corrected_at))
+    return repo.DictResult({"inserted": 1}, "q-ins-corr")
+
+
+FakeRepo._select_corrections, FakeRepo._insert_correction = _select_corrections, _insert_correction
+
+
+async def _insert_precontrol_decisions(self, param_id, rows, logged_by, logged_at):
+    self.precontrol_log.extend({**r, "param_id": param_id, "logged_by": logged_by} for r in rows)
+    return repo.DictResult({"inserted": len(rows)}, "q-pc-log")
+
+
+FakeRepo._insert_precontrol_decisions = _insert_precontrol_decisions
+
+
+async def _insert_event(self, machine_id, event_type, started_at, ended_at, note):
+    eid = 9000 + len(self.events)
+    self.events.append([eid, machine_id, event_type, started_at, ended_at, note])
+    return repo.DictResult({"EVENT_ID": eid}, "q-ins-event")
+
+
+FakeRepo._insert_event = _insert_event
+
+
+async def _insert_msa_study(self, param_id, study_type, study_date, n_parts, n_operators, n_trials, readings):
+    self.msa_inserted = {"param_id": param_id, "study_type": study_type, "n_parts": n_parts, "n_operators": n_operators, "n_trials": n_trials, "readings": list(readings)}
+    return repo.DictResult({"STUDY_ID": 77}, "q-msa-insert")
+
+
+FakeRepo._insert_msa_study = _insert_msa_study
+
+
+async def _update_parameter_spec(self, param_id, lsl, usl, target):
+    self.parameter_overrides.update({"LSL": lsl, "USL": usl, "TARGET": target})
+    self.spec_updates = getattr(self, "spec_updates", []) + [(param_id, lsl, usl, target)]
+    return repo.DictResult({"updated": 1}, "q-spec")
+
+
+FakeRepo._update_parameter_spec = _update_parameter_spec
+
+
+async def _update_parameter_flags(self, param_id, changes):
+    self.parameter_overrides.update(changes)
+    self.flag_updates = getattr(self, "flag_updates", []) + [(param_id, dict(changes))]
+    return repo.DictResult({"updated": 1}, "q-flags")
+
+
+FakeRepo._update_parameter_flags = _update_parameter_flags

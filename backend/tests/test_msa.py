@@ -167,16 +167,16 @@ def test_90_agreement():
 
 
 def test_91_uncertainty():
-    u = msa.measurement_uncertainty([dict(source="gauge", type="B", value=0.03), dict(source="temp", type="B", value=0.02), dict(source="op", type="B", value=0.04)], 2.0)
+    u = msa.measurement_uncertainty([dict(source="gauge", type="B", value=0.03, distribution="standard"), dict(source="temp", type="B", value=0.02, distribution="standard"), dict(source="op", type="B", value=0.04, distribution="standard")], 2.0)
     assert_close(u["u_combined"], 0.0539, 1e-4)
     assert_close(u["u_expanded"], 0.1077, 1e-4) and u["k"] == 2.0 and u["nu_eff"] is None
     assert [round(s["contribution_pct"], 1) for s in u["sources"]] == [31.0, 13.8, 55.2]
     assert_close(u["pct_of_tolerance"], 5.4, 5e-2)
-    one = msa.measurement_uncertainty([dict(source="x", type="B", value=0.05)])
+    one = msa.measurement_uncertainty([dict(source="x", type="B", value=0.05, distribution="standard")])
     assert one["u_combined"] == 0.05 and one["u_expanded"] == pytest.approx(0.10)
     r = msa.measurement_uncertainty([dict(source="x", type="B", value=0.06, distribution="rectangular")])
     assert r["sources"][0]["standard_uncertainty"] == pytest.approx(0.06 / np.sqrt(3))
-    A = msa.measurement_uncertainty([dict(source="rep", type="A", value=0.1, n=5), dict(source="y", type="B", value=0.01)])
+    A = msa.measurement_uncertainty([dict(source="rep", type="A", value=0.1, n=5), dict(source="y", type="B", value=0.01, distribution="standard")])
     assert A["nu_eff"] == pytest.approx(4.41, rel=0.01) and A["k"] > 2
     for bad in ([dict(source="x", type="B", value=1, distribution="normal")], [dict(source="x", type="C", value=1)], [dict(source="x", type="A", value=1, n=1)],
                 [dict(source="x", type="B", value=1, distribution="weird")]):
@@ -285,7 +285,7 @@ def test_routes_other(monkeypatch):
     with TestClient(app) as c:
         assert c.post("/api/v1/msa/studies/99/grr").status_code == 404
         assert c.post("/api/v1/msa/studies/5/bias").status_code == 422
-        u = c.post("/api/v1/calculators/uncertainty", json={"sources": [{"source": "g", "type": "B", "value": 0.03}, {"source": "o", "type": "B", "value": 0.04}], "tolerance": 2}).json()["data"]
+        u = c.post("/api/v1/calculators/uncertainty", json={"sources": [{"source": "g", "type": "B", "value": 0.03, "distribution": "standard"}, {"source": "o", "type": "B", "value": 0.04, "distribution": "standard"}], "tolerance": 2}).json()["data"]
         Draft202012Validator(M.UncertaintyOut.model_json_schema()).validate(u)
         assert u["u_combined"] == pytest.approx(0.05) and u["pct_of_tolerance"] == pytest.approx(5.0)
         assert c.post("/api/v1/calculators/uncertainty", json={"sources": [{"source": "g", "type": "B", "value": 1, "distribution": "normal"}]}).status_code == 400

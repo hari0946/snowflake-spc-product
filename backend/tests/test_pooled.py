@@ -110,7 +110,7 @@ def test_route_equal_subgroups_sample_b(monkeypatch):
     r = get(monkeypatch, SAMPLE_B)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert set(d) == {"k", "df", "s_pooled", "c4", "sigma_unbiased", "n_subgroups_skipped"}
+    assert set(d) == {"k", "df", "s_pooled", "c4", "sigma_unbiased", "n_subgroups_skipped", "reason_code"}
     assert (d["k"], d["df"], d["n_subgroups_skipped"]) == (4, 16, 0)
     assert_close(d["s_pooled"], 1.5811, TOL)
     assert_close(d["c4"], 0.9845, TOL)

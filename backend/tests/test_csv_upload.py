@@ -160,6 +160,8 @@ class Cur:
         s = sql.strip()
         if s.startswith("SELECT COUNT(*) FROM UPLOADED_READINGS"):
             self._r = (self.counts.get("up", {}).get((params["m"], params["t"]), 0),)
+        elif s.startswith("SELECT COUNT(*) FROM DIM_PARAMETER WHERE PARAM_ID"):
+            self._r = (self.counts.get("same_id", 1),)
         elif s.startswith("SELECT COUNT(*) FROM DIM_PARAMETER"):
             self._r = (self.counts.get("dim", {}).get((params["m"], params["t"]), 0),)
         elif s.startswith("SELECT PARAM_ID"):
@@ -238,3 +240,21 @@ def test_product_id_reaches_the_insert(fake_cur):
         b"MACHINE_ID,TAG,TS,VALUE,QUALITY,PRODUCT_ID\nM1,T1,2026-01-01,1,192,P7\n")))
     sql, rows = next((s, r) for s, r in cur.log if s.startswith("INSERT INTO UPLOADED_READINGS"))
     assert "PRODUCT_ID" in sql and rows[0]["p"] == "P7"
+
+
+def test_a_new_parameter_with_an_id_already_in_use_saves_nothing(fake_cur):
+    import asyncio
+    from app.errors import PreconditionFailed
+    cur = fake_cur({"same_id": 2})                    # the database numbered the new parameter like an existing one
+    with pytest.raises(PreconditionFailed) as e:
+        asyncio.run(repo.upload_readings(frame()))
+    assert e.value.code == "PARAM_ID_IN_USE"
+    kinds = [s.split()[0] for s, _ in cur.log]
+    assert kinds[-1] == "ROLLBACK" and "COMMIT" not in kinds
+
+
+def test_only_new_parameters_are_checked_for_a_used_id(fake_cur):
+    import asyncio
+    cur = fake_cur({"dim": {("M1", "A"): 1, ("M1", "B"): 1}, "same_id": 2})      # both already registered: nothing new to check
+    asyncio.run(repo.upload_readings(frame()))
+    assert cur.log[-1][0] == "COMMIT" and not any("WHERE PARAM_ID" in s for s, _ in cur.log)

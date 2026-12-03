@@ -193,7 +193,7 @@ def test_route_n23_size5(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"subgroup_size", "source", "k", "n_readings", "n_leftover", "leftover_measurement_ids", "subgroups",
-                      "n_partial_discarded", "n_readings_discarded"}
+                      "n_partial_discarded", "n_readings_discarded", "n_discarded", "above_constants_table"}
     assert (d["subgroup_size"], d["source"], d["k"], d["n_readings"], d["n_leftover"]) == (5, "derived", 4, 23, 3)
     assert d["leftover_measurement_ids"] == [1020, 1021, 1022]
     assert [s["values"] for s in d["subgroups"]] == [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15], [16, 17, 18, 19, 20]]

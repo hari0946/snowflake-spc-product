@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from app.errors import InsufficientData, InvalidInput, PreconditionFailed, SlopeUndefined, ZeroVariance
+from app.errors import BadArgument, InsufficientData, InvalidInput, PreconditionFailed, SlopeUndefined, ZeroVariance
 from app.spc import constants
 from app.spc.subgroups import a2_and_a3, b3_and_b4, c4_n, d2_n, d3_and_d4, d3_n, limits_for_variable_subgroup_sizes
 
@@ -65,7 +65,7 @@ def x_bar_chart_with_r(xbar, r, n) -> XbarRResult:
     k = len(x)
     rbar = float(np.mean(rg))
     if rbar == 0.0:
-        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the gauge resolution)")
     cl = float(np.mean(x))
     a2 = a2_and_a3(size)[0]
     half = a2 * rbar
@@ -116,7 +116,7 @@ def x_bar_chart_with_s(xbar, s, n) -> XbarSResult:
         raise ValueError("xbar and s must be finite and s >= 0")
     sbar = float(np.mean(sd))
     if sbar == 0.0:
-        raise ZeroVariance("Every subgroup standard deviation is 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("Every subgroup standard deviation is 0, so no limits can be set (check the gauge resolution)")
     c4 = c4_n(size)
     a3 = a2_and_a3(size)[1] if size <= MAX_N else 3.0 / (c4 * float(np.sqrt(size)))
     cl = float(np.mean(x))
@@ -145,17 +145,19 @@ class BetweenResult:
     standard_limits_adequate: bool          # ratio < 1.2
     methods_differ: bool                    # |sigma_overall - sigma_mr| / sigma_mr > 20 %
     is_trial: bool
+    ratio_reason_code: str | None = None    # why the ratio is null: UNEQUAL_N | ZERO_VARIANCE | INSUFFICIENT_DATA (the limits are still returned)
 
 
-def x_bar_chart_with_between_subgroup_limits(xbar, s, n, sigma_method: str = "mr_of_means") -> BetweenResult:
+def x_bar_chart_with_between_subgroup_limits(xbar, s, n, sigma_method: str = "mr_of_means", r=None) -> BetweenResult:
     """X-bar chart limits from the movement BETWEEN subgroups: the baseline subgroup means are treated as individual values.
     'mr_of_means' (default): sigma = MR_bar(xbar) / d2(2), d2(2) = 1.128379.  'overall_of_means': sigma = s(xbar), the sample
     standard deviation of the means (inflated by the very shifts the chart should detect). Limits CL +/- 3 sigma, CL = mean of
     the means. ratio_between_to_within = (MR_bar(xbar)/d2(2)) / (s_p / c4(d) / sqrt(n)), with s_p the pooled within standard
-    deviation and d = sum(n_i - 1) + 1; None when there is no within estimate (every n = 1), the sizes are unequal, or it is 0.
+    deviation and d = sum(n_i - 1) + 1. When the subgroup ranges `r` are given and the size is constant between 2 and 8 the within
+    sigma is R_bar / d2(n) instead (the product's within-sigma rule); None when there is no within estimate (every n = 1), the sizes are unequal, or it is 0.
     Fewer than 3 subgroups raises InsufficientData(k, 3); all means equal raises ZeroVariance. Not rounded."""
     if sigma_method not in BETWEEN_METHODS:
-        raise ValueError(f"sigma_method must be one of {BETWEEN_METHODS}, got {sigma_method!r}")
+        raise BadArgument(f"sigma_method must be one of {BETWEEN_METHODS}, got {sigma_method!r}")
     x = np.asarray(xbar, dtype="float64")
     sizes = np.asarray(n, dtype="int64")
     sd = np.asarray([np.nan if v is None else v for v in s], dtype="float64")
@@ -179,10 +181,18 @@ def x_bar_chart_with_between_subgroup_limits(xbar, s, n, sigma_method: str = "mr
     if dof >= 1 and np.all(sizes == sizes[0]) and np.all(np.isfinite(sd[many])):
         s_p = float(np.sqrt(np.sum((sizes[many] - 1) * sd[many] ** 2) / dof))
         within_xbar = s_p / c4_n(dof + 1) / float(np.sqrt(sizes[0]))
+    if r is not None and np.all(sizes == sizes[0]) and 2 <= sizes[0] <= 8:
+        rr = np.asarray(r, dtype="float64")
+        if rr.shape == x.shape and np.all(np.isfinite(rr)) and float(np.mean(rr)) > 0:
+            within_xbar = float(np.mean(rr)) / constants.d2(int(sizes[0])) / float(np.sqrt(sizes[0]))
     ratio = sigma_mr / within_xbar if within_xbar else None
+    reason = None
+    if ratio is None:
+        reason = ("UNEQUAL_N" if np.any(sizes != sizes[0]) else "INSUFFICIENT_DATA" if dof < 1
+                  else "ZERO_VARIANCE")
     return BetweenResult(k, cl, sigma, sigma_method, cl + 3.0 * sigma, cl - 3.0 * sigma, sigma_mr, sigma_overall,
                          within_xbar, ratio, ratio is not None and ratio < ADEQUATE_BELOW_RATIO,
-                         abs(sigma_overall - sigma_mr) / sigma_mr > METHODS_DIFFER_ABOVE, k < TRIAL_BELOW_K)
+                         abs(sigma_overall - sigma_mr) / sigma_mr > METHODS_DIFFER_ABOVE, k < TRIAL_BELOW_K, reason)
 
 
 RESOLUTION_ZERO_SHARE = 0.25
@@ -230,7 +240,7 @@ def r_chart(ranges, sizes, sigma_hat: float | None = None) -> RChartResult:
         n = check_constant_size(sz[valid]) if not np.any(sz == 1) else check_constant_size(sz)
         rbar = float(np.mean(r[valid]))
         if rbar == 0.0:
-            raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the measurement resolution)")
+            raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the gauge resolution)")
         sigma = rbar / d2_n(n)
     else:
         if not (np.isfinite(sigma_hat) and sigma_hat > 0):
@@ -358,21 +368,25 @@ class S2Result:
     point_ucl: list[float]   # per subgroup, from its own df = n_i - 1
     point_lcl: list[float]
     is_trial: bool
+    reason_code: str | None = None   # QUANTILE_UNDEFINED when a chi-square quantile is not finite: the limits are then null
 
 
-def s2_variance_chart(variances, sizes, alpha: float = S2_ALPHA) -> S2Result:
+def s2_variance_chart(variances, sizes, alpha: float | None = None) -> S2Result:
     """S^2 chart with probability limits. Plotted point S_j^2. CL = the pooled variance sum (n_i - 1) s_i^2 / sum (n_i - 1)
     (= the mean of the variances when n is equal). With df = n - 1: UCL = CL chi2(1 - alpha/2; df) / df and
     LCL = CL chi2(alpha/2; df) / df (lower-tail quantiles, scipy.stats.chi2.ppf), alpha = 0.0027. Each subgroup uses its own
     df. The LCL is strictly positive, so low-side signals are possible. A subgroup of one reading has no variance and is
     skipped; all of them raise InvalidInput; CL = 0 raises ZeroVariance. Not rounded."""
     from scipy.stats import chi2
+    if alpha is None:
+        from app.appconfig import get_s2_alpha
+        alpha = get_s2_alpha()                                  # configuration, validated 0 < alpha < 1
     v = np.asarray(variances, dtype="float64")
     sz = np.asarray(sizes, dtype="int64")
     if v.ndim != 1 or v.shape != sz.shape:
         raise ValueError("variances and sizes must be 1-D with the same length")
     if not 0.0 < alpha < 1.0:
-        raise ValueError("alpha must be in (0, 1)")
+        raise BadArgument("alpha must be strictly between 0 and 1")
     if len(sz) == 0:
         raise InsufficientData(0, 1)
     valid = (sz >= 2) & np.isfinite(v)
@@ -385,7 +399,7 @@ def s2_variance_chart(variances, sizes, alpha: float = S2_ALPHA) -> S2Result:
     dof_i = (sz[valid] - 1).astype("float64")
     cl = float(np.sum(dof_i * v[valid]) / np.sum(dof_i))
     if cl == 0.0:
-        raise ZeroVariance("Every subgroup variance is 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("Every subgroup variance is 0, so no limits can be set (check the gauge resolution)")
     lo_q, hi_q = alpha / 2.0, 1.0 - alpha / 2.0
 
     def band(df):
@@ -394,10 +408,17 @@ def s2_variance_chart(variances, sizes, alpha: float = S2_ALPHA) -> S2Result:
 
     n = int(sz[valid][0]) if np.all(sz[valid] == sz[valid][0]) else None
     df = float(n - 1) if n is not None else float(np.mean(sz[valid]) - 1.0)
-    ucl, lcl = band(df)
-    pu = np.full(len(sz), np.nan); pl = np.full(len(sz), np.nan)
-    pu[valid], pl[valid] = band(sz[valid] - 1)
+    with np.errstate(all="ignore"):
+        ucl, lcl = band(df)
+        pu = np.full(len(sz), np.nan); pl = np.full(len(sz), np.nan)
+        pu[valid], pl[valid] = band(sz[valid] - 1)
     k = int(valid.sum())
+    if not (np.isfinite(ucl) and np.isfinite(lcl)):              # a non-finite quantile never reaches the client
+        return S2Result(k, n, cl, alpha, df, None, None, float(np.sqrt(cl)), valid.tolist(), [None] * len(sz), [None] * len(sz),
+                        k < TRIAL_BELOW_K, "QUANTILE_UNDEFINED")
+    if not (0.0 <= lcl < cl < ucl):                              # post-calculation assertion: a controlled internal error, never odd limits
+        from app.errors import LimitsInconsistent
+        raise LimitsInconsistent(f"S2 limits broke 0 <= LCL < CL < UCL (LCL {lcl:g}, CL {cl:g}, UCL {ucl:g}); none are returned")
     return S2Result(k, n, cl, alpha, df, float(ucl), float(lcl), float(np.sqrt(cl)), valid.tolist(), pu.tolist(), pl.tolist(),
                     k < TRIAL_BELOW_K)
 
@@ -459,7 +480,7 @@ def i_chart_individuals(values, sigma_method: str = "mr") -> IChartResult:
     mrbar, med = float(np.mean(mr)), float(np.median(mr))
     sigma = mrbar / constants.d2(2) if sigma_method == "mr" else med / MEDIAN_MR_DIVISOR
     if sigma == 0.0:
-        raise ZeroVariance("The moving ranges are 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("The moving ranges are 0, so no limits can be set (check the gauge resolution)")
     cl = float(np.mean(x))
     return IChartResult(len(x), cl, mrbar, med, sigma, sigma_method, cl + 3.0 * sigma, cl - 3.0 * sigma, mr.tolist(),
                         len(x) < 20)
@@ -545,7 +566,7 @@ def i_chart_with_overall_limits(values) -> IOverallResult:
         raise InsufficientData(len(x), 2)
     s = float(np.std(x, ddof=1))
     if s == 0.0:
-        raise ZeroVariance("All baseline readings are equal, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("All baseline readings are equal, so no limits can be set (check the gauge resolution)")
     sigma_mr = float(np.mean(np.abs(np.diff(x))) / constants.d2(2))
     ratio = s / sigma_mr if sigma_mr > 0 else None
     cl = float(np.mean(x))
@@ -581,11 +602,11 @@ def moving_range_mr_chart(values, mrbar: float | None = None) -> MRChartResult:
     if not (np.isfinite(mbar) and mbar >= 0):
         raise ValueError("mrbar must be finite and >= 0")
     if mbar == 0.0:
-        raise ZeroVariance("The moving ranges are 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("The moving ranges are 0, so no limits can be set (check the gauge resolution)")
     return MRChartResult(len(x), mr.tolist(), mbar, constants.D4(2) * mbar, 0.0, True, mbar / constants.d2(2))
 
 
-A2_MEDIAN = {2: 1.880, 3: 1.187, 4: 0.796, 5: 0.691, 6: 0.548, 7: 0.508, 8: 0.433, 9: 0.412, 10: 0.362}   # AIAG A2-tilde
+A2_MEDIAN = constants.A2_MEDIAN        # AIAG A2-tilde: the read-only table in constants.py (looked up, never computed)
 MEDIAN_MAX_N = 10
 
 
@@ -618,9 +639,9 @@ def median_chart_x_r(medians, ranges, sizes) -> MedianChartResult:
         raise InvalidInput(f"Subgroup size {n} is above {MEDIAN_MAX_N}: the median chart is for subgroups of 2 to 10; use X-bar/S")
     rbar = float(np.mean(rg))
     if rbar == 0.0:
-        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the gauge resolution)")
     cl = float(np.mean(med))
-    a = A2_MEDIAN[n]
+    a = constants.A2_median(n)
     return MedianChartResult(n, len(med), cl, rbar, a, cl + a * rbar, cl - a * rbar, a * rbar / 3.0, len(med) < TRIAL_BELOW_K)
 
 
@@ -663,7 +684,7 @@ def midrange_chart(midranges, ranges, sizes, sigma_method: str = "midrange_withi
         raise InvalidInput(f"Subgroup size {n} is above {MIDRANGE_MAX_N}: the midrange chart is for subgroups of 2 to 6")
     rbar = float(np.mean(rg))
     if rbar == 0.0:
-        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the measurement resolution)")
+        raise ZeroVariance("Every subgroup range is 0, so no limits can be set (check the gauge resolution)")
     sigma_w = rbar / d2_n(n)
     e_m = constants.midrange_sd(n)
     if sigma_method == "midrange_within":
@@ -718,6 +739,7 @@ def moving_average_chart_mamr(values, times, w: int, gap_multiple: float = 3.0) 
     return MamrResult(ma, weff, restart.tolist())
 
 
+THREE_WAY_MIN_SUBGROUPS = 3     # fewer subgroups cannot separate the between from the within component
 THREE_WAY_R_MAX_N = 8      # equal n up to 8: R chart / R_bar; above: S chart / S_bar
 
 
@@ -750,7 +772,7 @@ def three_way_chart_between_and_within(xbar, r, s, sizes) -> ThreeWayResult:
     sqrt(max(0, sigma_xbar^2 - sigma_w^2 / n)) with n the harmonic mean for unequal sizes (flagged approximate);
     sigma_BW = sqrt(sigma_b^2 + sigma_w^2); pct_between = 100 sigma_b^2 / (sigma_b^2 + sigma_w^2). Means panel limits
     CL +/- 3 sigma_xbar, MR panel UCL = D4(2) MR_bar(xbar). All means equal gives sigma_xbar = 0, sigma_b = 0 and
-    between_clamped. Fewer than 2 subgroups raise InsufficientData(k, 2); every subgroup of one reading raises InvalidInput;
+    between_clamped. Fewer than 3 subgroups raise InsufficientData(k, 3); every subgroup of one reading raises InvalidInput;
     sigma_w = 0 raises ZeroVariance. Not rounded."""
     x = np.asarray(xbar, dtype="float64")
     sz = np.asarray(sizes, dtype="int64")
@@ -759,8 +781,8 @@ def three_way_chart_between_and_within(xbar, r, s, sizes) -> ThreeWayResult:
     if x.ndim != 1 or not (x.shape == sz.shape == rg.shape == sd.shape):
         raise ValueError("xbar, r, s and sizes must be 1-D with the same length")
     k = len(x)
-    if k < 2:
-        raise InsufficientData(k, 2)
+    if k < THREE_WAY_MIN_SUBGROUPS:
+        raise InsufficientData(k, THREE_WAY_MIN_SUBGROUPS)
     if not np.all(np.isfinite(x)) or np.any(sz < 1):
         raise ValueError("xbar must be finite and n >= 1")
     if np.all(sz == 1):
@@ -776,7 +798,7 @@ def three_way_chart_between_and_within(xbar, r, s, sizes) -> ThreeWayResult:
             method, sbar = "sbar", float(np.mean(sd))
             sigma_w = sbar / c4_n(int(sz[0]))
         if sigma_w == 0.0:
-            raise ZeroVariance("Every subgroup has zero spread, so sigma_within is 0 (check the measurement resolution)")
+            raise ZeroVariance("Every subgroup has zero spread, so sigma_within is 0 (check the gauge resolution)")
     else:
         method = "pooled"
         n = float(k / np.sum(1.0 / sz))
@@ -830,6 +852,17 @@ def parts_since_reset(times, reset_times) -> list[int]:
     return out
 
 
+def validate_t_index(t) -> None:
+    """t_index is the count of readings since the last reset: 1, 2, 3, ... and it may only drop back to 1 (a reset recorded in FACT_EVENT).
+    A duplicate, a gap or any other drop (unsorted) raises BadArgument (400) naming the position."""
+    tt = np.asarray(t, dtype="float64")
+    for i in range(1, len(tt)):
+        if tt[i] == 1.0:
+            continue                                            # a reset starts a new run
+        if tt[i] != tt[i - 1] + 1.0:
+            raise BadArgument(f"t_index at position {i} is {tt[i]:g} after {tt[i - 1]:g}: it must count 1, 2, 3, ... and may only restart at 1 after a reset", index=i)
+
+
 def trend_regression_chart(t, y) -> TrendResult:
     """Trend (regression) chart fit on the baseline: y_hat = a + b t by ordinary least squares, b = sum (t - t_bar)(y - y_bar) /
     sum (t - t_bar)^2, a = y_bar - b t_bar; s_e = sqrt(SSE / (n - 2)) with SSE = sum (y - y_hat)^2. Limits y_hat(t) +/- 3 sigma
@@ -842,6 +875,8 @@ def trend_regression_chart(t, y) -> TrendResult:
     n = len(tt)
     if n < TREND_MIN_POINTS:
         raise InsufficientData(n, TREND_MIN_POINTS)
+    if len(tt) and not (np.all(tt == tt[0])):
+        validate_t_index(tt)
     tc, yc = tt - tt.mean(), yy - yy.mean()
     sxx = float(np.sum(tc * tc))
     if sxx == 0.0:
@@ -1007,6 +1042,7 @@ class ZmrResult:
     sigma_p: list[float | None]
     evaluated: list[bool]
     missing_baseline: list[str | None]   # products with readings that cannot be evaluated
+    n_no_product: int = 0                # readings with a NULL product_id: rejected (reason NO_PRODUCT) and counted here
 
 
 def short_run_chart_z_mr(values, products, estimates) -> ZmrResult:
@@ -1019,9 +1055,13 @@ def short_run_chart_z_mr(values, products, estimates) -> ZmrResult:
     if len(x) != len(keys):
         raise ValueError("values and products must have the same length")
     z, reason, tg, sg, ev = [], [], [], [], []
+    n_no_product = 0
     for xi, k in zip(x, keys):
         est = estimates.get(k)
-        if est is None or not est.evaluable:
+        if k is None:                                     # a reading without a product cannot be standardised: rejected and counted
+            z.append(None); reason.append("NO_PRODUCT"); tg.append(None); sg.append(None); ev.append(False)
+            n_no_product += 1
+        elif est is None or not est.evaluable:
             z.append(None); reason.append("NO_BASELINE"); tg.append(None if est is None else est.target)
             sg.append(None if est is None else est.sigma); ev.append(False)
         elif est.sigma == 0.0:
@@ -1038,7 +1078,7 @@ def short_run_chart_z_mr(values, products, estimates) -> ZmrResult:
             prev = zi
     missing = list(dict.fromkeys(k for k, e in zip(keys, ev) if not e and estimates.get(k) is None or
                                  (not e and not estimates[k].evaluable)))
-    return ZmrResult(z, reason, mr, tg, sg, ev, missing)
+    return ZmrResult(z, reason, mr, tg, sg, ev, missing, n_no_product)
 
 
 @dataclass(frozen=True)
@@ -1058,8 +1098,10 @@ def standardized_z(xbar, n, mu: float, sigma: float) -> list[float]:
         raise ZeroVariance("sigma is 0, so Z cannot be formed")
     x = np.asarray(xbar, dtype="float64")
     sz = np.asarray(n, dtype="float64")
-    if x.shape != sz.shape or np.any(sz < 1):
-        raise ValueError("xbar and n must have the same length and n >= 1")
+    if x.shape != sz.shape:
+        raise ValueError("xbar and n must have the same length")
+    if np.any(sz < 1) or not np.all(np.isfinite(sz)):
+        raise BadArgument(f"subgroup size at index {int(np.flatnonzero((sz < 1) | ~np.isfinite(sz))[0])} must be >= 1: Z divides by sqrt(n)")
     return ((x - mu) / (sigma / np.sqrt(sz))).tolist()
 
 
@@ -1095,6 +1137,7 @@ class RunChartResult:
     p_method: str | None             # 'exact' (n1, n2 <= 20) | 'normal'
     verdict: str | None              # 'random' | 'too_few_runs' | 'too_many_runs'
     verdict_reason: str | None       # why the verdict is null
+    verdict_reason_code: str | None = None   # ALL_EQUAL | ONE_SIDED | TOO_FEW_READINGS | TEST_UNDEFINED when the verdict is null
 
 
 def _runs_pmf(n1: int, n2: int) -> dict[int, float]:
@@ -1139,10 +1182,12 @@ def run_chart(values) -> RunChartResult:
         runs += int(sg != prev)
         prev = sg
         longest = max(longest, cur)
+    if n1 + n2 == 1:                                   # the variance denominator (n1 + n2 - 1) would be zero
+        raise InsufficientData(1, 2, "Only one reading lies off the median, so the runs test has no variance")
     if n1 == 0 or n2 == 0:
         reason = "all readings are equal" if n1 + n2 == 0 else "test undefined: all readings lie on one side of the median"
         return RunChartResult(med, sides.tolist(), n1, n2, n0, runs, 0.0 if n1 + n2 == 0 else 1.0, longest, None, None, None,
-                              None, reason)
+                              None, reason, "ALL_EQUAL" if n1 + n2 == 0 else "ONE_SIDED")
     expected = 2.0 * n1 * n2 / (n1 + n2) + 1.0
     var = 2.0 * n1 * n2 * (2.0 * n1 * n2 - n1 - n2) / ((n1 + n2) ** 2 * (n1 + n2 - 1.0))
     z = (runs - expected) / float(np.sqrt(var)) if var > 0 else None
@@ -1155,14 +1200,15 @@ def run_chart(values) -> RunChartResult:
         p_value, method = float(2.0 * norm.sf(abs(z))), "normal"
     else:
         p_value, method = None, None
+    code = None
     if len(x) < RUN_MIN_READINGS:
-        verdict, reason = None, "too few readings to judge"
+        verdict, reason, code = None, "too few readings to judge", "TOO_FEW_READINGS"
     elif p_value is None:
-        verdict, reason = None, "test undefined"
+        verdict, reason, code = None, "test undefined", "TEST_UNDEFINED"
     else:
         verdict = "random" if p_value >= RUN_ALPHA else ("too_few_runs" if runs < expected else "too_many_runs")
         reason = None
-    return RunChartResult(med, sides.tolist(), n1, n2, n0, runs, expected, longest, z, p_value, method, verdict, reason)
+    return RunChartResult(med, sides.tolist(), n1, n2, n0, runs, expected, longest, z, p_value, method, verdict, reason, code)
 
 
 ZONE_DEFAULT_WEIGHTS = (1, 2, 4, 8)       # |z| < 1, 1 <= |z| < 2, 2 <= |z| < 3, |z| >= 3   (Jaehn)
@@ -1182,12 +1228,18 @@ class ZonePoint:
 
 
 def validate_zone_config(weights, threshold) -> tuple[tuple[int, ...], int]:
-    w = tuple(weights)
-    if len(w) != 4 or any(isinstance(v, bool) or int(v) != v or v < 1 for v in w):
-        raise ValueError("weights must be four positive integers [wC, wB, wA, wOUT]")
-    if isinstance(threshold, bool) or int(threshold) != threshold or threshold < 1:
-        raise ValueError("threshold must be a positive integer")
-    return tuple(int(v) for v in w), int(threshold)
+    """Weights (four) and threshold must be positive whole numbers: zero, negative, fractional, text or None raise BadArgument (400)."""
+    def whole(v, name):
+        if isinstance(v, bool) or not isinstance(v, (int, float, np.integer, np.floating)) or not np.isfinite(v) or int(v) != v or v < 1:
+            raise BadArgument(f"{name} must be a positive whole number, got {v!r}")
+        return int(v)
+    try:
+        w = tuple(weights)
+    except TypeError:
+        raise BadArgument("weights must be four positive whole numbers [wC, wB, wA, wOUT]") from None
+    if len(w) != 4:
+        raise BadArgument("weights must be four positive whole numbers [wC, wB, wA, wOUT]")
+    return tuple(whole(v, "a weight") for v in w), whole(threshold, "the threshold")
 
 
 def zone_chart(values, cl: float, sigma: float, weights=ZONE_DEFAULT_WEIGHTS, threshold: int = ZONE_DEFAULT_THRESHOLD) -> list[ZonePoint]:
@@ -1278,7 +1330,7 @@ def precontrol_colour(x: float, lsl, usl, pc_low, pc_high) -> tuple[str, str | N
     return "green", None
 
 
-def pre_control_chart(values, lsl, usl, target=None) -> PreControlResult:
+def pre_control_chart(values, lsl, usl, target=None, segments=None) -> PreControlResult:
     """Pre-control (stoplight) chart from the specification limits. Two-sided: T = USL - LSL, green LSL + T/4 <= x <= LSL + 3T/4,
     yellow inside the specification but outside green, red outside the specification. One-sided (one limit, plus the target): a
     single line half-way between the target and the limit; green up to the line, yellow between the line and the limit, red
@@ -1286,7 +1338,9 @@ def pre_control_chart(values, lsl, usl, target=None) -> PreControlResult:
     Decisions: set-up qualification needs 5 consecutive greens ('qualifying' per reading, 'qualified' at the 5th; a yellow
     restarts the streak, a red gives 'stop_red' and restarts it). Once qualified, running takes the next consecutive pairs: any
     red -> 'stop_red' at once; both green or green + yellow -> 'continue'; two yellows on the same side -> 'adjust'; on opposite
-    sides -> 'stop_variation'. After adjust / stop the process must qualify again. An unfinished pair gives no decision."""
+    sides -> 'stop_variation'. After adjust / stop the process must qualify again. An unfinished pair gives no decision.
+    `segments` (one label per reading, e.g. the count of changeover / tool-change events before it): a pair never spans two segments;
+    at a break the pair in progress is dropped without a decision and the process must qualify again."""
     x = np.asarray(values, dtype="float64")
     if x.ndim != 1 or not np.all(np.isfinite(x)):
         raise ValueError("values must be a finite 1-D sequence")
@@ -1307,7 +1361,12 @@ def pre_control_chart(values, lsl, usl, target=None) -> PreControlResult:
         colours.append(c); sides.append(sd)
     decisions: list[tuple[int, str]] = []
     qualifying, streak, pair = True, 0, []
+    seg = None if segments is None else list(segments)
+    if seg is not None and len(seg) != len(colours):
+        raise ValueError("segments must have one entry per value")
     for i, c in enumerate(colours):
+        if seg is not None and i > 0 and seg[i] != seg[i - 1]:
+            qualifying, streak, pair = True, 0, []                  # a break event: nothing carries across it
         if qualifying:
             if c == "green":
                 streak += 1
@@ -1363,3 +1422,53 @@ def levey_jennings_chart(values) -> LeveyJenningsResult:
     m = float(np.mean(x))
     lines = {"minus3": m - 3 * s, "minus2": m - 2 * s, "minus1": m - s, "plus1": m + s, "plus2": m + 2 * s, "plus3": m + 3 * s}
     return LeveyJenningsResult(len(x), m, s, lines, len(x) < LJ_MIN_RESULTS)
+
+
+# ---------------------------------------------------------------- modified (acceptance) limits
+
+@dataclass(frozen=True)
+class ModifiedLimitsResult:
+    n: int
+    sigma_within: float
+    delta: float                 # largest acceptable fraction nonconforming
+    alpha: float                 # type-I error per side
+    z_delta: float | None
+    z_alpha: float | None
+    mu_upper: float | None       # furthest acceptable mean: USL - Z_delta sigma
+    mu_lower: float | None       # LSL + Z_delta sigma
+    ucl: float | None            # USL - (Z_delta - Z_alpha / sqrt(n)) sigma
+    lcl: float | None            # LSL + (Z_delta - Z_alpha / sqrt(n)) sigma
+    cp: float | None
+    feasible: bool
+    reason_code: str | None = None   # QUANTILE_UNDEFINED when Z_delta / Z_alpha is not finite: no limit is returned
+
+
+def modified_limits_acceptance_control_chart(usl: float | None, lsl: float | None, sigma_within: float, n: int, delta: float = 0.01, alpha: float = 0.00135) -> ModifiedLimitsResult:
+    """Modified (acceptance) limits for a highly capable process (Montgomery; ISO 7870-3). Z_delta = Phi^-1(1 - delta), Z_alpha = Phi^-1(1 - alpha) (alpha = 0.00135 gives
+    Z_alpha = 3). The furthest acceptable means are mu_U = USL - Z_delta sigma and mu_L = LSL + Z_delta sigma; the limits for subgroup means are
+    UCL = USL - (Z_delta - Z_alpha / sqrt(n)) sigma and LCL = LSL + (Z_delta - Z_alpha / sqrt(n)) sigma, sigma the within sigma. A one-sided specification gives only the
+    corresponding limit. No specification limit -> 409 SPEC_REQUIRED; UCL <= LCL (two-sided) -> 409 NO_FEASIBLE_LIMITS (never crossed limits); delta, alpha outside (0, 1), n < 1 or sigma <= 0 -> InvalidInput."""
+    from scipy import stats
+    if usl is None and lsl is None:
+        raise PreconditionFailed("SPEC_REQUIRED", "At least one specification limit is required")
+    if usl is not None and lsl is not None and not usl > lsl:
+        raise InvalidInput("USL must be above LSL")
+    if not (0.0 < delta < 1.0 and 0.0 < alpha < 1.0):
+        raise InvalidInput("delta and alpha must lie strictly between 0 and 1")
+    if isinstance(n, bool) or int(n) != n or n < 1:
+        raise InvalidInput("n must be an integer >= 1")
+    if not (np.isfinite(sigma_within) and sigma_within > 0):
+        raise InvalidInput("sigma_within must be finite and above 0")
+    z_d, z_a = float(stats.norm.ppf(1.0 - delta)), float(stats.norm.ppf(1.0 - alpha))
+    if not (np.isfinite(z_d) and np.isfinite(z_a)):                         # a non-finite normal quantile never reaches the client
+        return ModifiedLimitsResult(int(n), float(sigma_within), float(delta), float(alpha), None, None, None, None, None, None, None, False, "QUANTILE_UNDEFINED")
+    k = (z_d - z_a / float(np.sqrt(n))) * sigma_within
+    mu_u = None if usl is None else float(usl) - z_d * sigma_within
+    mu_l = None if lsl is None else float(lsl) + z_d * sigma_within
+    ucl = None if usl is None else float(usl) - k
+    lcl = None if lsl is None else float(lsl) + k
+    feasible = bool(ucl is None or lcl is None or ucl > lcl)
+    if not feasible:
+        raise PreconditionFailed("NO_FEASIBLE_LIMITS", f"The process is too variable for the specification: modified limits would cross: UCL {ucl:.4f} is not above LCL {lcl:.4f}", ucl=ucl, lcl=lcl)
+    cp = None if usl is None or lsl is None else (float(usl) - float(lsl)) / (6.0 * sigma_within)
+    return ModifiedLimitsResult(int(n), float(sigma_within), float(delta), float(alpha), z_d, z_a, mu_u, mu_l, ucl, lcl, cp, True)

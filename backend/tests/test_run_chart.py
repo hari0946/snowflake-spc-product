@@ -43,8 +43,10 @@ def test_all_equal_and_one_sided():
     r = run_chart([4.0] * 25)
     assert (r.runs, r.longest_run, r.n_on_median) == (0, 0, 25) and r.verdict is None and r.z is None and r.p_value is None
     assert r.verdict_reason == "all readings are equal"
-    r = run_chart([1.0] * 12 + [2.0])                                             # median 1: 1 above, 0 below
+    r = run_chart([1.0] * 12 + [2.0, 2.0])                                        # median 1: 2 above, 0 below
     assert r.n_below == 0 and r.z is None and r.verdict is None and "undefined" in r.verdict_reason
+    with pytest.raises(InsufficientData):                                         # guardrail 53.5: a single reading off the median has no variance
+        run_chart([1.0] * 12 + [2.0])
     with pytest.raises(InsufficientData):
         run_chart([])
 

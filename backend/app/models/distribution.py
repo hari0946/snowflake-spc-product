@@ -144,6 +144,7 @@ class ModZOut(BaseModel):
     points: list[ModZPointOut]
     n_flagged: int
     skewness: float
+    reason_code: str | None = None
 
 
 class LagOut(BaseModel):
@@ -161,6 +162,8 @@ class LjungBoxOut(BaseModel):
     reject: bool
     r: list[float]
     r1: float
+    trend_detected: bool = False
+    note: str | None = None
 
 
 class AcfOut(BaseModel):
@@ -168,12 +171,14 @@ class AcfOut(BaseModel):
     mean: float
     lags: list[LagOut]
     bound_95: float
-    r1: float
-    verdict: Literal["independent", "weak", "strong"]
+    r1: float | None
+    verdict: Literal["independent", "weak", "strong"] | None
     sampling_regular: bool
     trend_detected: bool
     ljung_box: LjungBoxOut | None
     note: str | None = None
+    valid: bool = True
+    reason_code: str | None = None
 
 
 class RunsOut(BaseModel):
@@ -190,6 +195,7 @@ class RunsOut(BaseModel):
     direction: Literal["too_few", "too_many", "as_expected"] | None
     reject: bool
     valid: bool
+    reason_code: str | None = None
 
 
 class TrendOut(BaseModel):
@@ -205,6 +211,9 @@ class TrendOut(BaseModel):
     tie_corrected: bool
     autocorrelation_corrected: bool
     p_method: str
+    sampling_regular: bool = True
+    sen_approximate: bool = False
+    note: str | None = None
 
 
 class KsIn(BaseModel):
@@ -252,6 +261,7 @@ class OutlierIn(BaseModel):
     param_id: int
     window: WindowIn
     alpha: float = Field(default=0.05, gt=0, lt=1)
+    sides: Literal["two", "upper", "lower"] = "two"
 
 
 class SuspectOut(BaseModel):
@@ -271,6 +281,8 @@ class GrubbsOut(BaseModel):
     is_outlier: bool
     valid: bool
     note: str | None
+    sides: Literal["two", "upper", "lower"] = "two"
+    reason_code: str | None = None
 
 
 class DixonIn(BaseModel):

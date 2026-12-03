@@ -7,7 +7,9 @@ import math
 import numpy as np
 from scipy import stats
 
-from app.errors import InsufficientData, PreconditionFailed, ZeroVariance
+from types import MappingProxyType
+
+from app.errors import BadArgument, InsufficientData, PreconditionFailed, ZeroVariance
 from app.spc import constants
 from app.spc import subgroups as sg
 
@@ -36,11 +38,13 @@ def of_tolerance(grr: float, lsl=None, usl=None, multiplier: float = SPREAD_MULT
     """%Tolerance = 100 multiplier GRR / (USL - LSL). One-sided: 100 (multiplier / 2) GRR / |limit - process mean| (flagged one_sided; needs the mean).
     No tolerance: value None, reason TOLERANCE_REQUIRED. USL <= LSL -> ValueError. multiplier must be 6 or 5.15."""
     if multiplier not in (6, 6.0, 5.15):
-        raise ValueError("the spread multiplier is 6 or 5.15")
+        raise BadArgument("the spread multiplier is 6 or 5.15")
+    if not (isinstance(grr, (int, float)) and math.isfinite(grr) and grr >= 0):
+        raise BadArgument("GRR must be a finite number of at least 0")
     out = {"pct_grr_tol": None, "spread_multiplier": float(multiplier), "tolerance": None, "one_sided": False, "reason": None, "verdict": None}
     if lsl is not None and usl is not None:
         if not usl > lsl:
-            raise ValueError("USL must be above LSL")
+            raise BadArgument("USL must be above LSL (a zero or negative tolerance has no % of tolerance)")
         out.update(tolerance=usl - lsl, pct_grr_tol=100 * multiplier * grr / (usl - lsl))
     elif (lsl is None) != (usl is None):
         if process_mean is None:
@@ -81,7 +85,7 @@ def gauge_r_r_anova_method(data, lsl=None, usl=None, pool_p: float = 0.05, multi
     -> ZeroVariance."""
     y = np.asarray(data, dtype="float64")
     if y.ndim != 3 or not np.all(np.isfinite(y)):
-        raise ValueError("data must be a complete parts x operators x trials array")
+        raise BadArgument("data must be a complete parts x operators x trials array")
     p, o, r = y.shape
     if r < 2:
         raise InsufficientData(r, 2, "at least 2 trials are needed to estimate repeatability")
@@ -122,16 +126,19 @@ def gauge_r_r_anova_method(data, lsl=None, usl=None, pool_p: float = 0.05, multi
     out = _finish(ev2, op2 + int2, pv2, {}, lsl, usl, multiplier, mean=process_mean if process_mean is not None else float(g), hist_sigma=historical_sigma)
     out.update(p=p, o=o, r=r, anova=rows, pooled=pooled, interaction=math.sqrt(int2), reproducibility_operator=math.sqrt(op2), clamped_components=clamped,
                interaction_p=p_int, method="anova")
+    out["process_variation_judgement"] = "unable" if out["pv_zero"] else "available"
     if out["pv_zero"]:
-        out["note"] = "parts do not vary: judge the gauge against the tolerance, not against process variation"
+        out["note"] = ("parts do not vary (PV = 0, %GRR of total variation = 100 %): the study cannot judge the gauge against process variation; "
+                       "use the tolerance basis")
     return out
 
 
 # ------------------------------------------------------------------ 85 average and range method
 
-K1 = {2: 0.8862, 3: 0.5908}
-K2 = {2: 0.7071, 3: 0.5231}
-K3 = {2: 0.7071, 3: 0.5231, 4: 0.4467, 5: 0.4030, 6: 0.3742, 7: 0.3534, 8: 0.3375, 9: 0.3249, 10: 0.3146}
+MSA_K_VERSION = "v1"                                 # change a value => new version
+K1 = MappingProxyType({2: 0.8862, 3: 0.5908})
+K2 = MappingProxyType({2: 0.7071, 3: 0.5231})
+K3 = MappingProxyType({2: 0.7071, 3: 0.5231, 4: 0.4467, 5: 0.4030, 6: 0.3742, 7: 0.3534, 8: 0.3375, 9: 0.3249, 10: 0.3146})
 
 
 def gauge_r_r_average_and_range_method(data, lsl=None, usl=None, multiplier: float = SPREAD_MULTIPLIER, process_mean: float | None = None) -> dict:
@@ -141,10 +148,10 @@ def gauge_r_r_average_and_range_method(data, lsl=None, usl=None, multiplier: flo
     provisional. R_p = 0 -> PV = 0 (tolerance basis only)."""
     y = np.asarray(data, dtype="float64")
     if y.ndim != 3 or not np.all(np.isfinite(y)):
-        raise ValueError("data must be a complete parts x operators x trials array")
+        raise BadArgument("data must be a complete parts x operators x trials array")
     n, k, r = y.shape
     if r not in K1 or k not in K2 or n not in K3:
-        raise ValueError(f"constants exist for 2-3 trials, 2-3 operators and 2-10 parts (study has r = {r}, k = {k}, n = {n})")
+        raise BadArgument(f"constants exist for 2-3 trials, 2-3 operators and 2-10 parts (study has r = {r}, k = {k}, n = {n})")
     ranges = y.max(axis=2) - y.min(axis=2)
     rbar = float(ranges.mean())
     om = y.mean(axis=(0, 2))
@@ -160,33 +167,43 @@ def gauge_r_r_average_and_range_method(data, lsl=None, usl=None, multiplier: flo
     tv = out["tv"]
     out.update(n=n, k=k, r=r, r_bar=rbar, xbar_diff=xdiff, r_p=rp, k1=K1[r], k2=K2[k], k3=K3[n], av_clamped=bool(av_raw < 0), range_out_of_control=oc,
                provisional=bool(oc), pct_ev=100 * ev / tv if tv > 0 else None, pct_av=100 * math.sqrt(av2) / tv if tv > 0 else None,
-               pct_pv=100 * pv / tv if tv > 0 else None, method="xbar_r")
+               pct_pv=100 * pv / tv if tv > 0 else None, method="xbar_r", k_constants_version=MSA_K_VERSION,
+               process_variation_judgement="unable" if out["pv_zero"] else "available")
+    if out["pv_zero"]:
+        out["note"] = "the part averages do not vary (R_p = 0, PV = 0): judge the gauge against the tolerance, not against process variation"
     return out
 
 
 # ------------------------------------------------------------------ 87 bias
 
-def bias(values, reference: float, tolerance: float | None = None, alpha: float = 0.05) -> dict:
+def bias(values, reference: float, tolerance: float | None = None, alpha: float = 0.05, reference_uncertainty: float | None = None) -> dict:
     """bias = xbar - reference, t = bias / (s / sqrt(n)), df n - 1, CI bias +- t s / sqrt(n); %bias = 100 |bias| / tolerance. s = 0: t undefined with a
     note. n < 10 sets low_n; n < 2 -> InsufficientData."""
+    if isinstance(reference, bool) or not isinstance(reference, (int, float)) or not math.isfinite(reference):
+        raise BadArgument("the reference value must be a finite number")
+    if reference_uncertainty is not None and not (isinstance(reference_uncertainty, (int, float)) and math.isfinite(reference_uncertainty) and reference_uncertainty >= 0):
+        raise BadArgument("the reference uncertainty must be a finite number of at least 0")
     x = np.asarray(values, dtype="float64")
     if x.ndim != 1 or not np.all(np.isfinite(x)):
-        raise ValueError("values must be a finite 1-D sequence")
+        raise BadArgument("values must be a finite 1-D sequence")
     n = len(x)
     if n < 2:
         raise InsufficientData(n, 2)
-    mean, s = float(x.mean()), float(x.std(ddof=1))
+    mean, s = float(x.mean()), (0.0 if np.ptp(x) == 0 else float(x.std(ddof=1)))        # identical readings: s is exactly 0, not rounding noise
     b = mean - reference
+    limited = bool(reference_uncertainty is not None and reference_uncertainty > 0 and reference_uncertainty >= abs(b) / 3)
     out = {"n": n, "reference": reference, "mean": mean, "bias": b, "s": s, "df": n - 1, "low_n": n < 10,
-           "pct_bias_tolerance": None if not tolerance else 100 * abs(b) / tolerance}
+           "pct_bias_tolerance": None if not tolerance else 100 * abs(b) / tolerance, "reference_uncertainty": reference_uncertainty,
+           "conclusion_limited": limited}
+    lim_note = "the reference uncertainty is comparable to the bias: the conclusion is limited" if limited else None
     if s == 0:
         return {**out, "t": None, "p_value": None, "ci_lower": b, "ci_upper": b, "significant": b != 0,
-                "note": "no bias detected" if b == 0 else "no repeatability variation observed (check resolution)"}
+                "note": ("no bias detected" if b == 0 else "no repeatability variation observed (check resolution)") + (f"; {lim_note}" if lim_note else "")}
     se = s / math.sqrt(n)
     t = b / se
     h = stats.t.ppf(1 - alpha / 2, n - 1) * se
     p = float(2 * stats.t.sf(abs(t), n - 1))
-    return {**out, "t": float(t), "p_value": p, "ci_lower": b - h, "ci_upper": b + h, "significant": bool(p < alpha), "note": None}
+    return {**out, "t": float(t), "p_value": p, "ci_lower": b - h, "ci_upper": b + h, "significant": bool(p < alpha), "note": lim_note}
 
 
 # ------------------------------------------------------------------ 88 linearity
@@ -198,12 +215,12 @@ def linearity(references, readings, process_variation: float, tolerance: float |
     x = np.asarray(references, dtype="float64")
     yv = np.asarray(readings, dtype="float64")
     if x.shape != yv.shape or x.ndim != 1 or not np.all(np.isfinite(x)) or not np.all(np.isfinite(yv)):
-        raise ValueError("references and readings must be finite 1-D arrays of the same length")
+        raise BadArgument("references and readings must be finite 1-D arrays of the same length")
     refs = np.unique(x)
     if len(refs) < 3:
         raise InsufficientData(len(refs), 3, "linearity needs at least 3 distinct reference values")
-    if not process_variation > 0:
-        raise ValueError("process_variation must be above 0")
+    if not (math.isfinite(process_variation) and process_variation > 0):
+        raise BadArgument("process_variation must be above 0")
     b = yv - x
     n = len(x)
     df = n - 2
@@ -235,6 +252,7 @@ def linearity(references, readings, process_variation: float, tolerance: float |
     return {"g": len(refs), "n_total": n, "slope": slope, "intercept": icpt, "r_squared": r2, "slope_p": sp, "intercept_p": ip, "linearity": lin,
             "pct_linearity": 100 * abs(slope), "basis": basis, "by_reference": by, "band": band,
             "acceptable": bool(all(p["lo"] <= 0 <= p["hi"] for p in band)) if df > 0 else False, "averages_only": bool(n == len(refs)),
+            "few_references": bool(len(refs) < 5), "low_n": bool(any(r_["n"] < 10 for r_ in by)),
             "note": "averages only: the tests have g - 2 degrees of freedom" if n == len(refs) else (
                 "a straight line does not describe the bias well" if r2 is not None and r2 < 0.5 else None)}
 
@@ -242,17 +260,21 @@ def linearity(references, readings, process_variation: float, tolerance: float |
 # ------------------------------------------------------------------ 89 Type 1
 
 def type_1_gauge_study(values, reference: float, tolerance: float, k_pct: float = 20.0, l_sigma: float = 6.0, resolution: float | None = None,
-                       alpha: float = 0.05) -> dict:
+                       alpha: float = 0.05, allow_other_l: bool = False) -> dict:
     """Cg = (K/100 T) / (L s), Cgk = (K/200 T - |xbar - ref|) / ((L/2) s). pass = both >= 1.33 (and resolution <= 5 % of T when given). s = 0 ->
     indices None with a note; n < 25 low_n; tolerance <= 0 -> ValueError; n < 2 -> InsufficientData. bias significance by the t-test."""
-    if not tolerance > 0:
-        raise ValueError("tolerance must be above 0")
+    if not (isinstance(tolerance, (int, float)) and math.isfinite(tolerance) and tolerance > 0):
+        raise BadArgument("tolerance must be above 0")
+    if not (math.isfinite(k_pct) and k_pct > 0 and math.isfinite(l_sigma) and l_sigma > 0):
+        raise BadArgument("K and L must be positive")
+    if l_sigma not in (4, 4.0, 6, 6.0) and not allow_other_l:
+        raise BadArgument("L is 4 or 6; any other value needs allow_other_l = true")
     b = bias(values, reference, tolerance, alpha)
     n, s, mean = b["n"], b["s"], b["mean"]
     out = {"n": n, "reference": reference, "tolerance": tolerance, "mean": mean, "s": s, "bias": b["bias"], "k_pct": k_pct, "l_sigma": l_sigma,
            "bias_t": b["t"], "bias_p": b["p_value"], "resolution_pct_tol": None if resolution is None else 100 * resolution / tolerance, "low_n": n < 25}
     if s == 0:
-        return {**out, "cg": None, "cgk": None, "pass_": False, "note": "no variation observed: resolution too coarse for this study"}
+        return {**out, "cg": None, "cgk": None, "pass_": False, "note": "no variation observed: the resolution is too coarse for this study (s = 0, indices undefined)"}
     cg = (k_pct / 100 * tolerance) / (l_sigma * s)
     cgk = (k_pct / 200 * tolerance - abs(mean - reference)) / ((l_sigma / 2) * s)
     ok = cg >= 1.33 and cgk >= 1.33 and (out["resolution_pct_tol"] is None or out["resolution_pct_tol"] <= 5)
@@ -261,14 +283,32 @@ def type_1_gauge_study(values, reference: float, tolerance: float, k_pct: float 
 
 # ------------------------------------------------------------------ 90 attribute agreement
 
-def cohen_kappa(r1, r2) -> dict:
+def cohen_kappa(r1, r2, weights: str | None = None) -> dict:
     """kappa = (p_o - p_e) / (1 - p_e), se = sqrt(p_o (1 - p_o) / (N (1 - p_e)^2)), 95 % CI kappa +- 1.96 se. p_e = 1 -> kappa None with a note
     ('study parts lack variety')."""
     a, b = np.asarray(r1), np.asarray(r2)
     if a.shape != b.shape or a.ndim != 1 or len(a) == 0:
-        raise ValueError("ratings must be equal-length non-empty 1-D arrays")
+        raise BadArgument("ratings must be equal-length non-empty 1-D arrays")
     n = len(a)
     cats = np.union1d(a, b)
+    if weights not in (None, "linear", "quadratic"):
+        raise BadArgument("weights is linear or quadratic (ordered categories, on request only)")
+    if weights is not None:
+        k_ = len(cats)
+        ia = np.searchsorted(cats, a)
+        ib = np.searchsorted(cats, b)
+        dist = np.abs(np.subtract.outer(np.arange(k_), np.arange(k_))) / max(1, k_ - 1)
+        wmat = dist if weights == "linear" else dist ** 2
+        obs = np.zeros((k_, k_))
+        for i_, j_ in zip(ia, ib):
+            obs[i_, j_] += 1
+        obs /= n
+        exp = np.outer(obs.sum(1), obs.sum(0))
+        den = float(np.sum(wmat * exp))
+        if den == 0:
+            return {"kappa": None, "p_o": float(np.mean(a == b)), "p_e": 1.0, "se": None, "ci": None, "n": n, "note": "study parts lack variety: kappa is undefined", "weights": weights}
+        kw = 1 - float(np.sum(wmat * obs)) / den
+        return {"kappa": float(kw), "p_o": float(np.mean(a == b)), "p_e": None, "se": None, "ci": None, "n": n, "note": None, "weights": weights}
     po = float(np.mean(a == b))
     pe = float(sum(np.mean(a == c) * np.mean(b == c) for c in cats))
     if pe >= 1:
@@ -281,8 +321,8 @@ def cohen_kappa(r1, r2) -> dict:
 def fleiss_kappa(table) -> dict:
     """Fleiss' kappa for subjects x categories counts (every row sums to the same number of raters m >= 2)."""
     t = np.asarray(table, dtype="float64")
-    if t.ndim != 2 or len(t) < 2 or np.any(t < 0):
-        raise ValueError("table must be subjects x categories counts")
+    if t.ndim != 2 or len(t) < 2 or not np.all(np.isfinite(t)) or np.any(t < 0) or np.any(t != np.floor(t)):
+        raise BadArgument("table totals must be non-negative whole numbers (subjects x categories counts)")
     m = t.sum(axis=1)
     if len(set(m)) != 1 or m[0] < 2:
         raise ValueError("every subject needs the same number (>= 2) of ratings")
@@ -297,7 +337,7 @@ def fleiss_kappa(table) -> dict:
     return {"fleiss_kappa": float(k), "ci": [float(k - 1.96 * se), float(k + 1.96 * se)], "note": None}
 
 
-def attribute_agreement_kappa(ratings: dict, standard=None, good=1) -> dict:
+def attribute_agreement_kappa(ratings: dict, standard=None, good=1, weights: str | None = None) -> dict:
     """ratings: {appraiser: array parts x trials}; standard: known true category per part. Convention: the category `good` (default 1) is
     acceptable product. Per appraiser: vs standard (kappa over all trials pooled, effectiveness = agreement, miss rate = bad called good,
     false-alarm rate = good called bad) and within appraiser (mean pairwise kappa and % agreement over the trials); between appraisers: Fleiss' kappa
@@ -309,6 +349,11 @@ def attribute_agreement_kappa(ratings: dict, standard=None, good=1) -> dict:
     if len(shapes) != 1 or next(iter(shapes))[0] < 2 or any(v.ndim != 2 for v in arr.values()):
         raise ValueError("every appraiser needs the same parts x trials matrix with at least 2 parts")
     parts, trials = next(iter(shapes))
+    sets = {k: set(np.unique(v).tolist()) for k, v in arr.items()}
+    union = set().union(*sets.values())
+    for k, st in sets.items():
+        if st != union:
+            raise BadArgument(f"appraiser {k!r} did not use the categories {sorted(union - st)}: all raters must have the same category set")
     std = None if standard is None else np.asarray(standard)
     out = []
     for name, m in arr.items():
@@ -317,13 +362,13 @@ def attribute_agreement_kappa(ratings: dict, standard=None, good=1) -> dict:
             if len(std) != parts:
                 raise ValueError("standard needs one value per part")
             x, s = m.reshape(-1), np.repeat(std, trials)
-            ck = cohen_kappa(x, s)
+            ck = cohen_kappa(x, s, weights)
             bad, ok = s != good, s == good
             row["vs_standard"] = {"kappa": ck["kappa"], "ci": ck["ci"], "effectiveness": float(np.mean(x == s)),
                                   "miss_rate": float(np.mean(x[bad] == good)) if bad.any() else None,
                                   "false_alarm_rate": float(np.mean(x[ok] != good)) if ok.any() else None, "note": ck["note"]}
         if trials >= 2:
-            ks = [cohen_kappa(m[:, i], m[:, j]) for i in range(trials) for j in range(i + 1, trials)]
+            ks = [cohen_kappa(m[:, i], m[:, j], weights) for i in range(trials) for j in range(i + 1, trials)]
             kv = [k["kappa"] for k in ks if k["kappa"] is not None]
             row["within"] = {"kappa": float(np.mean(kv)) if kv else None, "pct_agreement": float(100 * np.mean([k["p_o"] for k in ks]))}
         out.append(row)
@@ -337,7 +382,7 @@ def attribute_agreement_kappa(ratings: dict, standard=None, good=1) -> dict:
              [r["within"]["kappa"] for r in out if r["within"] and r["within"]["kappa"] is not None] + \
              ([between["fleiss_kappa"]] if between and between.get("fleiss_kappa") is not None else [])
     verdict = None if not ks_all else "good" if min(ks_all) > 0.75 else "poor" if min(ks_all) < 0.40 else "marginal"
-    return {"n_parts": parts, "appraisers": out, "between": between, "verdict": verdict, "few_parts": parts < 30}
+    return {"n_parts": parts, "appraisers": out, "between": between, "verdict": verdict, "few_parts": parts < 30, "weights": weights}
 
 
 # ------------------------------------------------------------------ 91 uncertainty
@@ -345,45 +390,63 @@ def attribute_agreement_kappa(ratings: dict, standard=None, good=1) -> dict:
 DIVISORS = {"standard": 1.0, "rectangular": math.sqrt(3), "triangular": math.sqrt(6)}
 
 
-def measurement_uncertainty(sources, tolerance: float | None = None) -> dict:
-    """GUM budget. Each source: {source, type 'A'|'B', value, distribution, sensitivity (1), n (type A), k (normal), df (type B, optional)}.
-    Type A: u = s / sqrt(n) (df n - 1); Type B: u = a / divisor with rectangular sqrt(3), triangular sqrt(6), normal k, standard 1 (a missing
-    divisor or unknown distribution -> ValueError). u_c = sqrt(sum (c u)^2) (uncorrelated), nu_eff by Welch-Satterthwaite when every source has a
-    df (Type B without df counts as infinite), k = 2 unless nu_eff < 30 (then t(0.975, nu_eff)), U = k u_c; pct_of_tolerance = 100 U / tolerance."""
+def measurement_uncertainty(sources, tolerance: float | None = None, coverage_factor: float | None = None) -> dict:
+    """GUM budget. Each source: {source, type 'A'|'B', value, distribution, sensitivity (1), n (type A), k (normal), df (type B, optional),
+    correlated (bool), includes_repeatability (bool)}. Type A: u = s / sqrt(n) (df n - 1); Type B needs an explicit distribution: rectangular sqrt(3),
+    triangular sqrt(6), normal k (k >= 1 required), standard 1 (a limit without distribution or divisor -> BadArgument). Negative or non-finite values
+    -> BadArgument. u_c = sqrt(sum (c u)^2) (uncorrelated); sources flagged `correlated` are listed under `correlated_sources` for manual treatment
+    (the budget then understates / overstates u_c). A Type A repeatability source beside a Type B source that includes repeatability is a double
+    count (warning). nu_eff by Welch-Satterthwaite when every source has a df, k = 2 unless nu_eff < 30 (then t(0.975, nu_eff)) or the caller gives a
+    coverage_factor (>= 1, else BadArgument); U = k u_c; pct_of_tolerance = 100 U / tolerance."""
     if not sources:
         raise InsufficientData(0, 1)
-    rows = []
+    if coverage_factor is not None and not (isinstance(coverage_factor, (int, float)) and math.isfinite(coverage_factor) and coverage_factor >= 1):
+        raise BadArgument("the coverage factor k must be at least 1")
+    rows, warnings, correlated = [], [], []
     for s in sources:
-        typ, val, c = s.get("type"), float(s["value"]), float(s.get("sensitivity", 1.0))
-        dist = s.get("distribution", "standard")
+        typ = s.get("type")
+        try:
+            val, c = float(s["value"]), float(s.get("sensitivity", 1.0))
+        except (TypeError, ValueError, KeyError):
+            raise BadArgument(f"source {s.get('source')!r}: value and sensitivity must be numbers") from None
+        if not (math.isfinite(val) and val >= 0 and math.isfinite(c)):
+            raise BadArgument(f"source {s.get('source')!r}: an uncertainty must be a finite number of at least 0")
+        dist = s.get("distribution")
         if typ == "A":
             n = s.get("n")
             if not n or n < 2:
-                raise ValueError("a Type A source needs n >= 2 readings")
+                raise BadArgument("a Type A source needs n >= 2 readings")
             u, div, dfi = val / math.sqrt(n), math.sqrt(n), float(n - 1)
         elif typ == "B":
-            if dist == "normal":
-                div = s.get("k")
-            else:
-                div = DIVISORS.get(dist)
-            if not div or div <= 0:
-                raise ValueError(f"source {s.get('source')!r}: a divisor is required (distribution {dist!r})")
+            if dist is None:
+                raise BadArgument(f"source {s.get('source')!r}: a Type B limit needs a distribution (standard, rectangular, triangular or normal) and so a divisor")
+            div = s.get("k") if dist == "normal" else DIVISORS.get(dist)
+            if not div or div <= 0 or (dist == "normal" and div < 1):
+                raise BadArgument(f"source {s.get('source')!r}: a divisor is required (distribution {dist!r}; a normal k is at least 1)")
             u, dfi = val / div, s.get("df") if s.get("df") else math.inf
         else:
-            raise ValueError("type must be A or B")
+            raise BadArgument("type must be A or B")
+        if s.get("correlated"):
+            correlated.append(s.get("source", "?"))
         rows.append({"source": s.get("source", "?"), "type": typ, "value": val, "distribution": dist if typ == "B" else "normal (mean of n)", "divisor": float(div),
-                     "sensitivity": c, "standard_uncertainty": u, "_cu": c * u, "_df": dfi})
+                     "sensitivity": c, "standard_uncertainty": u, "_cu": c * u, "_df": dfi, "_rep": typ == "A" and "repeatab" in str(s.get("source", "")).lower(),
+                     "_incl": bool(s.get("includes_repeatability"))})
+    if any(r["_rep"] for r in rows) and any(r["_incl"] for r in rows):
+        warnings.append("DOUBLE_COUNTING: repeatability is in a Type A source and also inside a Type B source (for example a gauge certificate)")
+    if correlated:
+        warnings.append("CORRELATED_SOURCES: u_c assumes uncorrelated sources; treat " + ", ".join(correlated) + " manually")
     uc2 = sum(r["_cu"] ** 2 for r in rows)
     uc = math.sqrt(uc2)
     for r in rows:
         r["contribution_pct"] = 100 * r["_cu"] ** 2 / uc2 if uc2 > 0 else 0.0
     denom = sum(r["_cu"] ** 4 / r["_df"] for r in rows if math.isfinite(r["_df"]))
     nu = None if denom == 0 else uc ** 4 / denom
-    k = 2.0 if nu is None or nu >= 30 else float(stats.t.ppf(0.975, nu))
+    k = float(coverage_factor) if coverage_factor is not None else (2.0 if nu is None or nu >= 30 else float(stats.t.ppf(0.975, nu)))
     U = k * uc
     for r in rows:
-        r.pop("_cu"), r.pop("_df")
-    return {"sources": rows, "u_combined": uc, "nu_eff": nu, "k": k, "u_expanded": U, "pct_of_tolerance": None if not tolerance else 100 * U / tolerance}
+        r.pop("_cu"), r.pop("_df"), r.pop("_rep"), r.pop("_incl")
+    return {"sources": rows, "u_combined": uc, "nu_eff": nu, "k": k, "u_expanded": U, "pct_of_tolerance": None if not tolerance else 100 * U / tolerance,
+            "warnings": warnings, "correlated_sources": correlated}
 
 
 # ------------------------------------------------------------------ 92 stability
@@ -412,17 +475,18 @@ def gauge_stability(values, reference: float | None = None, days_per_reading: fl
     from app.spc import distribution_checks as dc
     x = np.asarray(values, dtype="float64")
     if x.ndim != 1 or not np.all(np.isfinite(x)):
-        raise ValueError("values must be a finite 1-D sequence")
+        raise BadArgument("values must be a finite 1-D sequence")
     if len(x) < 3:
         raise InsufficientData(len(x), 3)
+    base = x[:baseline_n] if len(x) > baseline_n else x         # limits come from the baseline only; later readings are judged against them
     mr = np.abs(np.diff(x))
-    mrbar = float(mr.mean())
+    mrbar = float(np.abs(np.diff(base)).mean())
     if mrbar == 0:
         raise ZeroVariance("the master readings do not vary: no limits can be set (check resolution)")
-    cl = float(x.mean())
+    cl = float(base.mean())
     sigma = mrbar / constants.d2(2)
     sig = _nelson(x, cl, sigma)
-    mk = dc.mann_kendall_trend_test(x, days_per_reading, min_n=min(8, len(x))) if len(x) >= 8 else None
+    mk = dc.mann_kendall_trend_test(base, days_per_reading, min_n=min(8, len(base))) if len(base) >= 8 else None
     drifting = bool(mk and mk["p_value"] < 0.05)
     any_sig = any(sig)
     return {"points": [{"index": i, "value": float(v), "mr": None if i == 0 else float(mr[i - 1]), "signals": sig[i]} for i, v in enumerate(x)],

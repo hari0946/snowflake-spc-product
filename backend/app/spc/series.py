@@ -58,7 +58,7 @@ def rbar_of(lim: "SeriesLimit", n: int) -> float:
     if lim.range_basis == "midrange":                    # sigma = e_M(n) R_bar / d2(n)
         return lim.sigma * constants.d2(n) / constants.midrange_sd(n)
     if lim.range_basis == "median":
-        return 3.0 * lim.sigma / A2_MEDIAN[n]
+        return 3.0 * lim.sigma / constants.A2_median(n)
     return lim.sigma * constants.d2(n) * float(np.sqrt(n))
 
 
@@ -339,6 +339,7 @@ def assemble_mr_series(
     limits: Sequence[SeriesLimit],
     mrbars: Sequence[float | None],
     comparison: str = "strict",
+    breaks: Sequence = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """The moving-range chart of an individuals chart: point i >= 2 plots MR_i = |x_i - x_(i-1)| at the time of x_i. Each limit
     row has CL = its MR_bar (mrbars, aligned with limits), UCL = D4(2) MR_bar, LCL = 0 (a clamp: never a low signal). Only
@@ -349,6 +350,11 @@ def assemble_mr_series(
     t = pd.Series(pd.to_datetime(times)).reset_index(drop=True)
     mr = np.abs(np.diff(x))
     ids, mt = point_ids[1:], t.iloc[1:].reset_index(drop=True)
+    keep = np.ones(len(mr), dtype=bool)
+    tp = t.iloc[:-1].reset_index(drop=True)
+    for b in breaks:                                    # an MR never spans a changeover / tool change
+        b = pd.Timestamp(b)
+        keep &= ~((tp < b) & (b <= mt)).to_numpy()
     owner = _owners(mt, limits)
     cl = np.full(len(mr), np.nan); ucl = np.full(len(mr), np.nan)
     signals: list[list[dict[str, Any]]] = [[] for _ in range(len(mr))]
@@ -361,7 +367,7 @@ def assemble_mr_series(
         rows.append({"limit_id": lim.limit_id, "valid_from": lim.valid_from, "valid_to": lim.valid_to, "cl": res.cl,
                      "ucl": res.ucl, "lcl": 0.0, "sigma": res.sigma, "lcl_is_clamped": True,
                      "is_trial": lim.is_trial or lim.baseline_is_trial})
-        idx = np.flatnonzero(owner == k)
+        idx = np.flatnonzero((owner == k) & keep)
         cl[idx], ucl[idx] = res.cl, res.ucl
         if lim.is_trial:
             continue
@@ -374,7 +380,7 @@ def assemble_mr_series(
         {"subgroup_id": None, "n": None, "measurement_id": int(ids[i]), "point_id": int(ids[i]), "t": mt.iloc[i],
          "value": float(mr[i]), "signals": signals[i], "cl": None if np.isnan(cl[i]) else float(cl[i]),
          "ucl": None if np.isnan(ucl[i]) else float(ucl[i]), "lcl": None if np.isnan(cl[i]) else 0.0, "lcl_is_clamped": True}
-        for i in range(len(mr))
+        for i in range(len(mr)) if keep[i]
     ]
     return points, rows, in_control
 

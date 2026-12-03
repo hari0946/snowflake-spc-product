@@ -11,10 +11,11 @@ import math
 import numpy as np
 from scipy.stats import chi2 as _chi2
 
-from app.errors import InsufficientData, PreconditionFailed, ZeroVariance
+from app.errors import BadArgument, InsufficientData, PreconditionFailed, ZeroVariance
 from app.spc import constants
 
 DISPERSION_ALPHA = 0.05            # two-sided: chi2 above the 97.5 % point = overdispersed, below the 2.5 % point = underdispersed
+MAX_COUNT = 2 ** 31                 # larger counts (or 1e30-style floats) are rejected: they overflow the integer arithmetic and are not real inspections
 SMALL_COUNT = 5.0                  # expected count n p_bar or n (1 - p_bar) below this: normal-approximation limits are unreliable
 
 
@@ -31,9 +32,9 @@ def validate_counts(defectives, sample_sizes) -> tuple[np.ndarray, np.ndarray]:
     n = np.asarray(sample_sizes, dtype="float64")
     if d.ndim != 1 or d.shape != n.shape:
         raise ValueError("defectives and sample_sizes must be 1-D with the same length")
-    bad = ~(np.isfinite(d) & np.isfinite(n)) | (n < 1) | (d < 0) | (d > n) | (d != np.floor(d)) | (n != np.floor(n))
+    bad = ~(np.isfinite(d) & np.isfinite(n)) | (n < 1) | (d < 0) | (d > n) | (d != np.floor(d)) | (n != np.floor(n)) | (n > MAX_COUNT)
     if bad.any():
-        raise InvalidCounts("each sample needs an integer sample size n >= 1 and 0 <= defectives <= n", np.flatnonzero(bad).tolist())
+        raise InvalidCounts(f"each sample needs an integer sample size 1 <= n <= {MAX_COUNT} and 0 <= defectives <= n", np.flatnonzero(bad).tolist())
     return d, n
 
 
@@ -145,9 +146,9 @@ def validate_defect_counts(counts) -> np.ndarray:
     c = np.asarray(counts, dtype="float64")
     if c.ndim != 1:
         raise ValueError("counts must be 1-D")
-    bad = ~np.isfinite(c) | (c < 0) | (c != np.floor(c))
+    bad = ~np.isfinite(c) | (c < 0) | (c != np.floor(c)) | (c > MAX_COUNT)
     if bad.any():
-        raise InvalidCounts("defect counts must be non-negative integers", np.flatnonzero(bad).tolist())
+        raise InvalidCounts(f"defect counts must be non-negative integers not above {MAX_COUNT}", np.flatnonzero(bad).tolist())
     return c
 
 
@@ -201,9 +202,9 @@ def validate_units(units, k: int) -> np.ndarray:
     u = np.asarray(units, dtype="float64")
     if u.ndim != 1 or len(u) != k:
         raise ValueError("units must be 1-D with one value per sample")
-    bad = ~np.isfinite(u) | (u <= 0)
+    bad = ~np.isfinite(u) | (u <= 0) | (u > MAX_COUNT)
     if bad.any():
-        raise InvalidCounts("the number of inspection units must be above 0", np.flatnonzero(bad).tolist())
+        raise InvalidCounts(f"the number of inspection units must be above 0 and not above {MAX_COUNT}", np.flatnonzero(bad).tolist())
     return u
 
 
@@ -459,12 +460,27 @@ class TChartResult:
 def t_transform(t) -> np.ndarray:
     x = np.asarray(t, dtype="float64")
     if np.any(~np.isfinite(x)) or np.any(x < 0):
-        raise ValueError("intervals must be finite and >= 0")
+        raise BadArgument("intervals must be finite and >= 0 (a negative time between events is an ordering error)")
     return x ** T_EXPONENT
 
 
+def exponential_fit_warning(intervals, min_n: int = 8) -> bool | None:
+    """True when the intervals fail an Anderson-Darling test for an exponential distribution (5 % level, scale estimated): the T chart's
+    transformation then does not give a symmetric statistic. None when the test cannot run (fewer than min_n intervals or no spread)."""
+    from scipy import stats
+    x = np.asarray(intervals, dtype="float64")
+    if len(x) < min_n or np.ptp(x) == 0.0 or np.any(x < 0) or not np.all(np.isfinite(x)):
+        return None
+    with np.errstate(all="ignore"):
+        r = stats.anderson(x, "expon")
+    return bool(r.statistic > r.critical_values[2])
+
+
 def t_back_transform(y) -> np.ndarray:
-    return np.maximum(np.asarray(y, dtype="float64"), 0.0) ** 3.6
+    """t = y^3.6 (negative y shown as 0). A value that overflows float64 comes back as NaN, never inf: callers null it with reason OVERFLOW."""
+    with np.errstate(over="ignore", invalid="ignore"):
+        out = np.maximum(np.asarray(y, dtype="float64"), 0.0) ** 3.6
+    return np.where(np.isfinite(out), out, np.nan)
 
 
 def t_chart(intervals, center_y: float | None = None, sigma_y: float | None = None) -> TChartResult:
@@ -482,8 +498,8 @@ def t_chart(intervals, center_y: float | None = None, sigma_y: float | None = No
     if not sigma_y > 0.0:
         raise ZeroVariance("the transformed intervals do not vary, so no limits can be set")
     ucl, lcl = center_y + 3.0 * sigma_y, center_y - 3.0 * sigma_y
-    return TChartResult(float(center_y), ucl, lcl, float(sigma_y), float(center_y ** 3.6), float(ucl ** 3.6),
-                        float(max(lcl, 0.0) ** 3.6), bool(lcl <= 0.0), len(y) < T_MIN_INTERVALS)
+    cl_t, ucl_t, lcl_t = (float(t_back_transform(v)) for v in (center_y, ucl, max(lcl, 0.0)))
+    return TChartResult(float(center_y), ucl, lcl, float(sigma_y), cl_t, ucl_t, lcl_t, bool(lcl <= 0.0), len(y) < T_MIN_INTERVALS)
 
 
 @dataclass(frozen=True)
@@ -565,11 +581,11 @@ class CccResult:
 
 def ccc_limits(p0: float, alpha: float = CCC_ALPHA) -> tuple[float, float, float]:
     """(ucl, median, lcl) of the cumulative count of conforming chart for an in-control defective fraction p0: P(N >= n) = (1 - p0)^n."""
-    if isinstance(p0, bool) or not (math.isfinite(p0) and 0.0 < p0 < 1.0):
-        raise ValueError("p0 must be strictly between 0 and 1")
-    if not 0.0 < alpha < 1.0:
-        raise ValueError("alpha must be in (0, 1)")
-    d = math.log(1.0 - p0)
+    if isinstance(p0, bool) or not isinstance(p0, (int, float)) or not (math.isfinite(p0) and 0.0 < p0 < 1.0):
+        raise BadArgument(f"p0 must be strictly between 0 and 1, got {p0!r}")
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not 0.0 < alpha < 1.0:
+        raise BadArgument(f"alpha must be strictly between 0 and 1, got {alpha!r}")
+    d = math.log1p(-p0)                               # ln(1 - p0) without cancellation: p0 = 1e-12 must not become ln(1) = 0
     return math.log(alpha / 2.0) / d, math.log(0.5) / d, math.log(1.0 - alpha / 2.0) / d
 
 
@@ -585,7 +601,7 @@ def cumulative_count_of_conforming_ccc_chart(counts=None, p0: float | None = Non
         if len(x) == 0:
             raise InsufficientData(0, 1)
         if np.any(~np.isfinite(x)) or np.any(x < 0) or np.any(x != np.floor(x)):
-            raise ValueError("counts must be non-negative integers")
+            raise BadArgument("counts must be non-negative integers")
         nbar, k = float(x.mean()), len(x)
         if nbar == 0.0:
             raise ZeroVariance("the baseline has defectives back to back (N_bar = 0), so p0 = 1 and no limits can be set")
@@ -606,41 +622,70 @@ class ExactLimits:
     achieved_alpha_lower: float | None # P(X < lcl)
     three_sigma_ucl: float
     p_zero: float                      # P(X = 0)
+    lcl_exists: bool = True            # False when P(X = 0) > alpha/2: no lower limit is possible
+    approximation: str | None = None   # 'poisson' | 'normal' when n > 1e6 made the exact distribution an approximation (a note, not a silent switch)
+    reason_code: str | None = None     # QUANTILE_UNDEFINED when a quantile was not finite
+
+
+EXACT_APPROX_ABOVE_N = 1_000_000          # above this n the binomial is replaced by an approximation (and the response says so)
+EXACT_POISSON_P = 0.1                     # approximation by Poisson(n p) when p <= this, otherwise by the normal
 
 
 def exact_probability_limits(distribution: str, mean: float, n: int | None = None, alpha: float = EXACT_ALPHA) -> ExactLimits:
     """Exact (probability) limits of a count X from the in-control distribution: Binomial(n, p) with p = mean / n, or Poisson(mean)
     (mean = n p-bar or c-bar). Alpha is split evenly over the tails (alpha/2 each); counts are discrete so the achieved tail probabilities
-    are reported and are usually below alpha/2. A mean of 0 (p-bar = 0 or c-bar = 0) or a binomial p of 1 raises ZeroVariance (no chart);
-    n < 1, a negative mean or alpha outside (0, 1) raise ValueError. scipy handles very large n directly, so no approximation is used."""
-    from scipy.stats import binom, poisson
+    are reported and are usually below alpha/2. lcl is None (lcl_exists False) when P(X = 0) > alpha/2. A mean of 0 (p-bar = 0 or c-bar = 0) or a
+    binomial p of 1 raises ZeroVariance (no chart). n < 1 or non-integer, a mean outside [0, n], or alpha outside (0, 1) raise BadArgument (400).
+    n above 1e6: Poisson(n p) when p <= 0.1, otherwise a normal approximation, with `approximation` naming it. A quantile that is not finite
+    gives null limits with reason_code QUANTILE_UNDEFINED."""
+    from scipy.stats import binom, norm, poisson
     if distribution not in ("binomial", "poisson"):
-        raise ValueError("distribution must be 'binomial' or 'poisson'")
-    if not (0.0 < alpha < 1.0) or not math.isfinite(mean) or mean < 0:
-        raise ValueError("alpha must be in (0, 1) and the mean finite and >= 0")
+        raise BadArgument("distribution must be 'binomial' or 'poisson'")
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or not (0.0 < alpha < 1.0):
+        raise BadArgument(f"alpha must be strictly between 0 and 1, got {alpha!r}")
+    if isinstance(mean, bool) or not isinstance(mean, (int, float)) or not math.isfinite(mean) or mean < 0:
+        raise BadArgument(f"the mean must be finite and >= 0, got {mean!r}")
+    approx = None
     if distribution == "binomial":
-        if n is None or int(n) != n or n < 1:
-            raise ValueError("n must be an integer >= 1")
+        if isinstance(n, bool) or n is None or not isinstance(n, (int, float)) or not math.isfinite(n) or int(n) != n or n < 1:
+            raise BadArgument(f"n must be a whole number >= 1, got {n!r}")
         p = mean / n
         if not 0.0 <= p <= 1.0:
-            raise ValueError("the binomial mean must be between 0 and n")
+            raise BadArgument("the binomial mean must be between 0 and n (p-bar outside [0, 1])")
         if p == 0.0 or p == 1.0:
             raise ZeroVariance("p-bar is 0 or 1, so no probability limits can be set")
-        d = binom(int(n), p)
         sigma = math.sqrt(n * p * (1.0 - p))
+        if n > EXACT_APPROX_ABOVE_N:
+            approx = "poisson" if p <= EXACT_POISSON_P else "normal"
+            d = poisson(mean) if approx == "poisson" else None
+        else:
+            d = binom(int(n), p)
     else:
         if mean == 0.0:
             raise ZeroVariance("c-bar is 0, so no probability limits can be set")
         d = poisson(mean)
         sigma = math.sqrt(mean)
     half = alpha / 2.0
-    ucl = int(d.ppf(1.0 - half))
+    ts_ucl = float(mean + 3.0 * sigma)
+    if d is None:                                          # normal approximation (continuity-corrected, integer limits)
+        z = float(norm.ppf(1.0 - half))
+        ucl = int(math.ceil(mean + z * sigma - 0.5))
+        raw_lcl = mean - z * sigma + 0.5
+        lcl = int(math.floor(raw_lcl)) if raw_lcl >= 1.0 else None
+        p_zero = float(norm.cdf((0.5 - mean) / sigma))
+        return ExactLimits(distribution, ucl, lcl, float(norm.sf((ucl + 0.5 - mean) / sigma)),
+                           None if lcl is None else float(norm.cdf((lcl - 0.5 - mean) / sigma)), ts_ucl, p_zero, lcl is not None, approx)
+    with np.errstate(all="ignore"):
+        u, q0 = d.ppf(1.0 - half), d.ppf(half)
+    if not (math.isfinite(u) and math.isfinite(q0)):
+        return ExactLimits(distribution, None, None, None, None, ts_ucl, float(d.pmf(0)), False, approx, "QUANTILE_UNDEFINED")
+    ucl = int(u)
     if d.cdf(ucl) < 1.0 - half:                    # guard against ppf rounding at the boundary
         ucl += 1
     elif ucl > 0 and d.cdf(ucl - 1) >= 1.0 - half:
         ucl -= 1
-    k0 = int(d.ppf(half))
+    k0 = int(q0)
     c = k0 if d.cdf(k0) > half else k0 + 1          # largest c with cdf(c - 1) <= alpha/2
     lcl = c if c >= 1 and d.cdf(c - 1) <= half else None
     return ExactLimits(distribution, ucl, lcl, float(d.sf(ucl)), None if lcl is None else float(d.cdf(lcl - 1)),
-                       float(mean + 3.0 * sigma), float(d.pmf(0)))
+                       ts_ucl, float(d.pmf(0)), lcl is not None, approx)

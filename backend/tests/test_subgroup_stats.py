@@ -119,7 +119,7 @@ def test_route_sample_b(monkeypatch):
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert set(d) == {"points", "has_unequal_n"} and d["has_unequal_n"] is False
-    assert set(d["points"][0]) == {"subgroup_id", "t", "n", "xbar", "r", "s", "median"}
+    assert set(d["points"][0]) == {"subgroup_id", "t", "n", "xbar", "r", "s", "median", "hollow", "range_not_recommended"}
     assert [p["xbar"] for p in d["points"]] == [13.0, 14.0, 12.0, 15.0]
     assert [p["r"] for p in d["points"]] == [4.0] * 4
     assert all(abs(p["s"] - 1.5811) < TOL for p in d["points"])

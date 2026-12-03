@@ -8,13 +8,14 @@ EWMA chart:  z_i = lambda x_i + (1 - lambda) z_(i-1),  z_0 = mu0  (TARGET if set
 EWMA steady-state limits:  mu0 +/- L sigma sqrt(lambda / (2 - lambda))  (the i -> infinity limit of the exact expression).
 """
 import functools
+import math
 from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 
-from app.errors import InsufficientData, ZeroVariance
+from app.errors import BadArgument, InsufficientData, ZeroVariance
 from app.spc import constants
 
 
@@ -79,7 +80,7 @@ def ewma_chart(values, times, mu0: float, sigma: float, lam: float, L: float, re
     below its LCL ('low') (strict, or inclusive with comparison='inclusive'). Zone and run rules are never applied to EWMA values.
     After a signal the chart keeps running until a reset event (reset_times: STARTED_AT of corrective-action events) later than
     the signal has happened; at the first point at or after that event the EWMA restarts at mu0 with i = 1. sigma = 0 raises
-    ZeroVariance. limit_form 'steady_state' uses the constant steady-state limits from the first point instead of the exact ones.
+    ZeroVariance. limit_form 'steady_state' uses the constant steady-state limits only from converged_at_i (the point where the exact limits are within 1 % of them); earlier points keep the exact limits (the route switches, it does not refuse).
     Not rounded."""
     validate_design(lam, L)
     if limit_form not in ("exact", "steady_state"):
@@ -96,6 +97,7 @@ def ewma_chart(values, times, mu0: float, sigma: float, lam: float, L: float, re
         raise ValueError("values must be a finite 1-D sequence with one time each")
     resets = sorted(pd.Timestamp(r) for r in reset_times)
     z_prev, i, pending = float(mu0), 0, None
+    conv_at = 1 if lam == 1.0 else max(1, int(math.ceil(math.log(CONVERGENCE_TOL) / (2.0 * math.log(1.0 - lam)))))
     out = EwmaResult([], [], [], [], [], [])
     for xk, tk in zip(x, t):
         restarted = False
@@ -105,7 +107,8 @@ def ewma_chart(values, times, mu0: float, sigma: float, lam: float, L: float, re
                 z_prev, i, pending, restarted = float(mu0), 0, None, True
         i += 1
         z = lam * float(xk) + (1.0 - lam) * z_prev
-        half = ewma_half_width(i, sigma, lam, L) if limit_form == "exact" else steady_state_half_width(sigma, lam, L)
+        # steady-state limits only from the point where the exact limits have converged to them; before that the exact limits are used
+        half = (steady_state_half_width(sigma, lam, L) if (limit_form == "steady_state" and i >= conv_at) else ewma_half_width(i, sigma, lam, L))
         ucl, lcl = mu0 + half, mu0 - half
         hi = z >= ucl if comparison == "inclusive" else z > ucl
         lo = z <= lcl if comparison == "inclusive" else z < lcl
@@ -184,13 +187,13 @@ class CusumResult:
 
 
 def validate_cusum(k: float, h: float) -> None:
-    if not (isinstance(k, (int, float)) and np.isfinite(k) and k >= 0.0):
-        raise ValueError("k must be >= 0")
-    if not (isinstance(h, (int, float)) and np.isfinite(h) and h > 0.0):
-        raise ValueError("h must be > 0")
+    if isinstance(k, bool) or not (isinstance(k, (int, float)) and np.isfinite(k) and k > 0.0):
+        raise BadArgument("k must be a finite number > 0")
+    if isinstance(h, bool) or not (isinstance(h, (int, float)) and np.isfinite(h) and h > 0.0):
+        raise BadArgument("h must be a finite number > 0")
 
 
-def tabular_cusum(values, times, mu0: float, sigma: float, k: float, h: float, reset_times: Sequence = ()) -> CusumResult:
+def tabular_cusum(values, times, mu0: float, sigma: float, k: float, h: float, reset_times: Sequence = (), c0: float = 0.0) -> CusumResult:
     """Two-sided tabular CUSUM. K = k sigma, H = h sigma. C+_i = max(0, x_i - (mu0 + K) + C+_(i-1)),
     C-_i = max(0, (mu0 - K) - x_i + C-_(i-1)), C+_0 = C-_0 = 0. N+ / N- count the consecutive points with C > 0. A point is a signal
     when C+ > H or C- > H (strict). After a signal the totals keep growing until a reset event later than the signal; the counters
@@ -207,7 +210,7 @@ def tabular_cusum(values, times, mu0: float, sigma: float, k: float, h: float, r
         raise ValueError("values must be a finite 1-D sequence with one time each")
     K, H = k * sigma, h * sigma
     resets = sorted(pd.Timestamp(r) for r in reset_times)
-    cp = cm = 0.0
+    cp = cm = float(c0)                 # head start (fast initial response); 0 for the ordinary CUSUM
     npl = nm = 0
     pending = None
     shift = None
@@ -218,7 +221,7 @@ def tabular_cusum(values, times, mu0: float, sigma: float, k: float, h: float, r
         if pending is not None:
             ev = next((r for r in resets if r > pending), None)
             if ev is not None and ev <= tk:
-                cp = cm = 0.0
+                cp = cm = float(c0)
                 npl = nm = 0
                 pending, restarted, first_signal_of_run = None, True, False
         cp = max(0.0, float(xk) - (mu0 + K) + cp)
@@ -232,6 +235,33 @@ def tabular_cusum(values, times, mu0: float, sigma: float, k: float, h: float, r
         out.c_plus.append(cp); out.c_minus.append(cm); out.n_plus.append(npl); out.n_minus.append(nm)
         out.signal.append(sig); out.restarted.append(restarted)
     return CusumResult(out.c_plus, out.c_minus, out.n_plus, out.n_minus, out.signal, out.restarted, shift)
+
+
+START_UP_POINTS = 3          # a signal within this many points of the (re)start is labelled a start-up signal
+
+
+@dataclass(frozen=True)
+class FirCusumResult:
+    cusum: CusumResult
+    fir_fraction: float
+    c0: float                           # the head start H f the totals begin (and restart) at
+    index_in_segment: list[int]         # 1-based point number since the last (re)start, so the UI can mark head-start points
+    start_up_signal: list[bool]         # a signal in the first START_UP_POINTS points after a (re)start
+
+
+def cusum_with_fast_initial_response(values, times, mu0: float, sigma: float, k: float, h: float, fir_fraction: float = 0.5, reset_times: Sequence = ()) -> FirCusumResult:
+    """Tabular CUSUM with a head start: C+_0 = C-_0 = c0 = f H (H = h sigma, f = fir_fraction in [0, 1), default 0.5); the recursion is otherwise unchanged, and a restart
+    after a corrective action returns the totals to c0. f = 0 is the ordinary CUSUM. f outside [0, 1) -> ValueError (400); f >= 1 would signal immediately."""
+    if isinstance(fir_fraction, bool) or not (isinstance(fir_fraction, (int, float)) and np.isfinite(fir_fraction) and 0.0 <= fir_fraction < 1.0):
+        raise BadArgument(f"fir_fraction must satisfy 0 <= f < 1 (f >= 1 would signal immediately), got {fir_fraction!r}")
+    validate_cusum(k, h)
+    c0 = fir_fraction * h * sigma
+    res = tabular_cusum(values, times, mu0, sigma, k, h, reset_times, c0=c0)
+    idx, i = [], 0
+    for restarted in res.restarted:
+        i = 1 if restarted else i + 1
+        idx.append(i)
+    return FirCusumResult(res, float(fir_fraction), float(c0), idx, [bool(s is not None and ix <= START_UP_POINTS) for s, ix in zip(res.signal, idx)])
 
 
 @functools.lru_cache(maxsize=256)
@@ -334,6 +364,9 @@ def v_mask_signals_by_definition(s_values, K: float, H: float) -> list[str | Non
 DEFAULT_SHEWHART_L = 3.5
 
 
+COMBINED_CUSUM_CODES = ("CUSUM_HIGH", "CUSUM_LOW")      # fixed strings of the combined scheme; the Shewhart code is SHEWHART_<L_s>, e.g. SHEWHART_3_5
+
+
 def shewhart_code(L: float) -> str:
     """'SHEWHART_3_5' for L_s = 3.5, 'SHEWHART_3' for 3, 'SHEWHART_4_25' for 4.25."""
     return "SHEWHART_" + f"{L:g}".replace(".", "_").replace("-", "m")
@@ -352,8 +385,8 @@ def combined_shewhart_and_cusum(values, times, mu0: float, sigma: float, k: floa
     """Combined Shewhart-CUSUM scheme. A point signals when C+ > H or C- > H (the tabular CUSUM, K = k sigma, H = h sigma) or
     |x_i - mu0| > L_s sigma (strict; L_s = 3.5 by default). A Shewhart signal does not reset or otherwise touch the CUSUM totals. L_s must
     be > 0 (L_s < 3 raises the false-alarm rate sharply); sigma = 0 raises ZeroVariance. Not rounded."""
-    if not (isinstance(L_s, (int, float)) and np.isfinite(L_s) and L_s > 0):
-        raise ValueError("L_s must be > 0")
+    if isinstance(L_s, bool) or not (isinstance(L_s, (int, float)) and np.isfinite(L_s) and L_s > 0):
+        raise BadArgument("L_s must be a finite number > 0")
     cu = tabular_cusum(values, times, mu0, sigma, k, h, reset_times)
     x = np.asarray(values, dtype="float64")
     dev = x - mu0
@@ -441,7 +474,11 @@ class EwmaFit:
     recommendation: str | None   # 'I_MR' at the lower bound: the data are not positively autocorrelated
 
 
-def fit_ewma_lambda(values, z0: float | None = None, min_n: int = PRED_MIN_N) -> EwmaFit:
+FIT_MAX_SECONDS = 20.0       # wall-clock cap on the lambda search
+FIT_MAX_ITERATIONS = 40      # golden-section refinement steps (after the 0.01 grid)
+
+
+def fit_ewma_lambda(values, z0: float | None = None, min_n: int = PRED_MIN_N, max_seconds: float = FIT_MAX_SECONDS) -> EwmaFit:
     """lambda = argmin over [0.05, 0.95] of SSE(lambda) = sum e_t^2 on the baseline: a 0.01 grid, then a golden-section refinement
     between the neighbouring grid points. at_bound when the optimum sits on a bound: the lower bound means the data are not positively
     autocorrelated (an ordinary I-MR chart is recommended); the upper bound (lambda near 1) means a random walk, whose errors are the first
@@ -454,8 +491,17 @@ def fit_ewma_lambda(values, z0: float | None = None, min_n: int = PRED_MIN_N) ->
     z0 = float(np.mean(x)) if z0 is None else float(z0)
     lo_b, hi_b = PRED_LAMBDA_BOUNDS
 
+    import time
+    from app.errors import OptimiserFailed
+    deadline = time.monotonic() + max_seconds
+
     def sse(l: float) -> float:
-        return float(np.sum(np.square(_prediction_errors(x, l, z0)[1])))
+        if time.monotonic() >= deadline:
+            raise OptimiserFailed(f"the lambda search exceeded its {max_seconds:g} s budget", "TIMEOUT")
+        v = float(np.sum(np.square(_prediction_errors(x, l, z0)[1])))
+        if not np.isfinite(v):
+            raise OptimiserFailed("the lambda search produced a non-finite SSE", "NON_FINITE")
+        return v
 
     grid = np.round(np.arange(lo_b, hi_b + 1e-9, 0.01), 2)
     vals = [sse(float(g)) for g in grid]
@@ -464,7 +510,7 @@ def fit_ewma_lambda(values, z0: float | None = None, min_n: int = PRED_MIN_N) ->
     phi = (np.sqrt(5.0) - 1.0) / 2.0
     c, d = b - phi * (b - a), a + phi * (b - a)
     fc, fd = sse(c), sse(d)
-    for _ in range(40):
+    for _ in range(FIT_MAX_ITERATIONS):
         if fc < fd:
             b, d, fd = d, c, fc
             c = b - phi * (b - a)

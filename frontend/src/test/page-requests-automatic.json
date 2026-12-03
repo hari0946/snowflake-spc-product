@@ -1,0 +1,5 @@
+[
+  {"card":"One-sample t-test","method":"POST","path":"/api/v1/analysis/t-test/one-sample","query":{},"body":{"param_id":"{param}","window":{"from":"{from}","to":"{to}"}}},
+  {"card":"DPU, DPO, DPMO","method":"GET","path":"/api/v1/quality/dpmo","query":{"param_id":"{param}","from":"{from}","to":"{to}"},"body":null},
+  {"card":"MTBF and availability","method":"GET","path":"/api/v1/assets/{machine}/reliability","query":{"from":"{from}","to":"{to}"},"body":null}
+]

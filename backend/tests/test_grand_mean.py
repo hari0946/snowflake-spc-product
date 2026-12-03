@@ -90,7 +90,7 @@ def test_route_equal_subgroups_sample_b(monkeypatch):
     r = get(monkeypatch, SAMPLE_B)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
-    assert d == {"k": 4, "n_total": 20, "grand_mean": 13.5, "unweighted_mean_of_means": 13.5}
+    assert d == {"k": 4, "n_total": 20, "grand_mean": 13.5, "unweighted_mean_of_means": 13.5, "n_subgroups_dropped": 0}
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (20, 0, 0)
 
 

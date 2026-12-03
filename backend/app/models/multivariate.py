@@ -256,7 +256,14 @@ class MahalanobisOut(BaseModel):
     points: list[MahalanobisPointOut]
 
 
+class McpLimitIn(BaseModel):
+    param_id: int
+    lsl: float | None = Field(default=None, allow_inf_nan=False)
+    usl: float | None = Field(default=None, allow_inf_nan=False)
+
+
 class McpIn(BaseModel):
+    limits: list[McpLimitIn] | None = Field(default=None, description="specification limits typed for this request only; they are not saved")
     param_ids: list[int] = Field(min_length=2)
     window: WindowIn
     sigma_kind: Literal["overall"] = "overall"

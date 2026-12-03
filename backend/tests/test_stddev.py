@@ -54,10 +54,10 @@ def test_n_below_two_is_insufficient():
         assert (e.value.extra["n_found"], e.value.extra["n_required"]) == (found, 2)
 
 
-def test_identical_readings_s_zero_ratio_zero_not_infinite():
+def test_identical_readings_s_zero_ratio_null_not_infinite():
     r = standard_deviation_summary([5, 5, 5, 5], 8.0, 19.0, False)
-    assert r.s == 0.0 and r.six_s == 0.0 and r.six_s_over_tolerance == 0.0 and r.unbiased == 0.0
-    assert math.isfinite(r.six_s_over_tolerance)
+    assert r.s == 0.0 and r.six_s == 0.0 and r.unbiased == 0.0
+    assert r.six_s_over_tolerance is None and r.six_s_over_tolerance_reason_code == "ZERO_VARIANCE"
 
 
 @pytest.mark.parametrize("lsl,usl,one,reason", [
@@ -116,7 +116,7 @@ def test_c4_exact_validates():
 # ---- route ----
 
 def test_route_sample_a(monkeypatch):
-    r, _ = get(monkeypatch, SAMPLE_A, **SPEC_8_19)
+    r, _ = get(monkeypatch, SAMPLE_A, {"include_unbiased": "true"}, **SPEC_8_19)
     assert r.status_code == 200, r.text
     d, m = r.json()["data"], r.json()["meta"]
     assert d["n"] == 10 and d["low_confidence"] is True and d["tolerance"] == 11.0
@@ -144,7 +144,8 @@ def test_route_one_sided_and_missing_specs(monkeypatch):
 
 def test_route_zero_spread(monkeypatch):
     d = get(monkeypatch, [5, 5, 5], **SPEC_8_19)[0].json()["data"]
-    assert (d["s"], d["six_s"], d["six_s_over_tolerance"]) == (0.0, 0.0, 0.0)
+    assert (d["s"], d["six_s"], d["six_s_over_tolerance"]) == (0.0, 0.0, None)
+    assert d["six_s_over_tolerance_reason_code"] == "ZERO_VARIANCE"
 
 
 def test_route_n_below_two_is_422(monkeypatch):

@@ -53,11 +53,11 @@ def test_input_order_does_not_matter():
 @pytest.mark.parametrize("n", [1, 2, 3, 8, 9, 50, 51])
 def test_equals_type7_50th_percentile(n):
     x = np.random.default_rng(n).normal(size=n)
-    assert_close(median(x), round(float(np.percentile(x, 50, method="linear")), 6), TOL)
+    assert_close(median(x), float(np.percentile(x, 50, method="linear")), TOL)
 
 
-def test_rounded_to_six_decimals():
-    assert median([0.1, 0.2000004]) == 0.15           # (0.1 + 0.2000004) / 2 = 0.1500002 -> 6 decimals
+def test_not_rounded():
+    assert_close(median([0.1, 0.2000004]), 0.1500002, 1e-12)   # full precision (quality gate 2.6)
 
 
 def test_empty_and_invalid():
@@ -75,7 +75,7 @@ def test_empty_and_invalid():
 def test_route_sample_a(monkeypatch):
     r, _ = get(monkeypatch, SAMPLE_A)
     assert r.status_code == 200, r.text
-    assert r.json()["data"] == {"n": 10, "median": 13.5, "mean": 13.5, "mean_minus_median": 0.0}
+    assert r.json()["data"] == {"n": 10, "median": 13.5, "mean": 13.5, "mean_minus_median": 0.0, "is_interpolated": True}
     m = r.json()["meta"]
     assert (m["n_used"], m["n_excluded"], m["n_null"]) == (10, 0, 0)
 
@@ -90,7 +90,7 @@ def test_route_sample_e_mean_differs_from_median(monkeypatch):
 
 def test_route_single_reading(monkeypatch):
     r, _ = get(monkeypatch, [7.25])
-    assert r.json()["data"] == {"n": 1, "median": 7.25, "mean": 7.25, "mean_minus_median": 0.0}
+    assert r.json()["data"] == {"n": 1, "median": 7.25, "mean": 7.25, "mean_minus_median": 0.0, "is_interpolated": False}
 
 
 def test_route_excluded_row_is_ignored(monkeypatch):

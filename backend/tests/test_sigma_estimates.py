@@ -184,7 +184,7 @@ def test_route_all_for_sample_b(monkeypatch):
     assert set(d) == {"estimates", "overall_over_within"}
     est = {e["method"]: e for e in d["estimates"]}
     assert [e["method"] for e in d["estimates"]] == ["rbar", "sbar", "mr", "pooled", "overall"]
-    assert set(est["rbar"]) == {"method", "kind", "sigma", "df", "reason_code"}
+    assert set(est["rbar"]) == {"method", "kind", "sigma", "df", "reason_code", "hint"}
     assert_close(est["rbar"]["sigma"], 1.7197, TOL)
     assert_close(est["sbar"]["sigma"], 1.6821, TOL)
     assert_close(est["pooled"]["sigma"], 1.6060, TOL)

@@ -22,7 +22,7 @@ from typing import Any, Callable, Mapping, Sequence, TypedDict
 
 import numpy as np
 
-from app.errors import InvalidInput
+from app.errors import BadArgument, InvalidInput, RuleNotApplicable
 
 # The chart_type string of a Levey-Jennings chart: the WESTGARD rule set and the Westgard rule codes are restricted to it.
 LEVEY_JENNINGS_CHART_TYPE: str | None = "LEVEY_JENNINGS"
@@ -181,6 +181,8 @@ def _k_of_m(ctx: RuleContext, code: str, k: int, m: int, j: int, severity: str) 
     """At least k of the last m points beyond zone line j on the same side, the current point being one of them."""
     out: list[Signal] = []
     n = len(ctx.x)
+    if n < m:                                               # fewer points in the limit period than the window: not evaluable (see not_evaluable)
+        return out
     for side, flags in (("UPPER", _above(ctx, j)), ("LOWER", _below(ctx, j))):
         for i in range(n):                                  # a window at the start of the segment holds the points available so far
             if not flags[i]:
@@ -190,6 +192,18 @@ def _k_of_m(ctx: RuleContext, code: str, k: int, m: int, j: int, severity: str) 
             if len(w) >= k:
                 out.append(make_signal(i, code, side, severity, w.tolist()))
     return out
+
+
+ON_CENTRE_COARSE_SHARE = 0.10   # more than this share of the points exactly on the centre line points to coarse measurement resolution
+
+
+def on_centre_share(points, cl: float) -> dict:
+    """Share of the plotted points exactly on the centre line. Such a point belongs to neither side, so it ends a one-sided run; a large share
+    (above ON_CENTRE_COARSE_SHARE) means the measurement resolution is too coarse for run rules."""
+    x = np.asarray(points, dtype="float64")
+    n_on = int(np.sum(x == cl))
+    share = n_on / len(x) if len(x) else 0.0
+    return {"n_points": int(len(x)), "n_on_centre": n_on, "share": share, "coarse_resolution": bool(share > ON_CENTRE_COARSE_SHARE)}
 
 
 def _run_one_side(ctx: RuleContext, code: str, length: int, severity: str) -> list[Signal]:
@@ -218,7 +232,30 @@ def _trend(ctx: RuleContext, code: str, length: int, severity: str, allow_equal:
     return out
 
 
-def _beyond_rounded(ctx: RuleContext, code: str) -> list[Signal]:
+REBASELINE_OUTCOME = "rebaseline_after_confirmed_improvement"
+SIGNAL_OUTCOMES = ("cause_found_and_corrected", "no_cause_found", "false_alarm")
+
+
+def signal_outcomes(rule_code: str) -> tuple[str, ...]:
+    """Outcomes offered when a signal is closed. A stratification signal (15 points within 1 sigma) can mean the variation really fell, so it also
+    offers the re-baseline outcome (new limits after a confirmed improvement)."""
+    return SIGNAL_OUTCOMES + ((REBASELINE_OUTCOME,) if rule_code == "R8_STRATIFICATION_15" else ())
+
+
+def trend_near_misses_by_ties(points, length: int = 6) -> dict:
+    """How many trend signals a tie prevented: points where a window of `length` non-strictly rising (or falling) values, with at least one tie
+    and not all equal, exists but the strict trend rule (every step moves) does not fire. Reported next to the trend rule."""
+    x = np.asarray(points, dtype="float64")
+    ctx = build_context(x, float(np.mean(x)), float(np.std(x) or 1.0)) if len(x) else None
+    if ctx is None:
+        return {"length": length, "n_broken_by_ties": 0, "point_indices": []}
+    strict = {s["point_index"] for s in _trend(ctx, "T", length, "medium")}
+    loose = {s["point_index"] for s in _trend(ctx, "T", length, "medium", allow_equal=True)}
+    idx = sorted(loose - strict)
+    return {"length": length, "n_broken_by_ties": len(idx), "point_indices": idx}
+
+
+def _beyond_rounded(ctx: RuleContext, code: str, severity: str = "high") -> list[Signal]:
     """A point beyond its own (per-point) limits: the distance to the limit is rounded to 9 decimals before comparing, so 3.0000000000000004 sigma is
     on the limit, not beyond it. Strict unless ctx.comparison is 'inclusive'."""
     hi = np.round(ctx.x - ctx.ucl, 9)
@@ -227,9 +264,9 @@ def _beyond_rounded(ctx: RuleContext, code: str) -> list[Signal]:
     out = []
     for i in range(len(ctx.x)):
         if (hi[i] >= 0) if inc else (hi[i] > 0):
-            out.append(make_signal(i, code, "UPPER", "high", [i]))
+            out.append(make_signal(i, code, "UPPER", severity, [i]))
         elif (lo[i] >= 0) if inc else (lo[i] > 0):
-            out.append(make_signal(i, code, "LOWER", "high", [i]))
+            out.append(make_signal(i, code, "LOWER", severity, [i]))
     return out
 
 
@@ -304,6 +341,8 @@ def _r7(ctx, params=None):
 def _r8(ctx, params=None):
     """Nelson N7: 15 consecutive points strictly within 1 sigma of the centre line (|z| = 1 breaks the run)."""
     L = int(_p(params, "length", 15))
+    if not np.allclose(ctx.ucl - ctx.cl, ctx.cl - ctx.lcl, rtol=1e-9, atol=1e-12):
+        return []                                               # the rule needs symmetric zones: with unequal half-widths "within 1 sigma" has no single meaning
     inside = (ctx.x < ctx.zone_upper[0]) & (ctx.x > ctx.zone_lower[0])
     out, run = [], 0
     for i, f in enumerate(inside):
@@ -338,10 +377,15 @@ def _wg_sev(params) -> str:
     return "medium" if _p(params, "policy", "reject") == "warning" else "high"
 
 
+def rule_wording(params=None) -> str:
+    """'reject' or 'warning': the wording of a Westgard rule follows the rule set configuration (params.policy, default reject)."""
+    return "warning" if _p(params, "policy", "reject") == "warning" else "reject"
+
+
 @register("WG_1_3S")
 def _wg13(ctx, params=None):
     """Westgard 1-3s: one result beyond mean +/- 3 s (strict)."""
-    return _beyond_rounded(ctx, "WG_1_3S")
+    return _beyond_rounded(ctx, "WG_1_3S", _wg_sev(params))
 
 
 @register("WG_2_2S")
@@ -356,7 +400,11 @@ def _wgr4(ctx, params=None):
     runs; without it, or with params.across_runs true, two consecutive results on opposite sides count (the across-run form)."""
     up, lo = _above(ctx, 2), _below(ctx, 2)
     ids = _p(params, "run_ids", None)
-    across = bool(_p(params, "across_runs", False)) or ids is None
+    across = bool(_p(params, "across_runs", False))
+    if ids is None and not across:
+        raise BadArgument("R-4s is judged within one run: give run_ids (one run id per point), or across_runs = true for the across-run form")
+    if ids is not None and (len(ids) != len(ctx.x) or any(i is None for i in ids)):
+        raise BadArgument("run_ids needs one run id for every point (a missing run id is refused)")
     out = []
     for i in range(1, len(ctx.x)):
         pairs = [i - 1] if across else [j for j in range(i) if ids[j] == ids[i]]
@@ -487,10 +535,30 @@ RULE_INFO: dict[str, tuple[str, float | None]] = {
 
 # --- which rules may be used on which charts ---
 WESTGARD_CODES = frozenset({"WG_1_3S", "WG_2_2S", "WG_R_4S", "WG_4_1S", "WG_10_X"})
+AIAG_RULE_CODES = frozenset({"AIAG_RUN_7", "AIAG_TREND_7"})
+DEFAULT_AIAG_EDITION = "AIAG SPC Reference Manual, 2nd edition"
+
+
+def rule_edition(rule_code: str, configured: str | None = None) -> str | None:
+    """The AIAG edition a rule follows (recorded with the rule); `configured` is APP_CONFIG.AIAG_EDITION. None for rules of other families."""
+    if rule_code not in AIAG_RULE_CODES:
+        return None
+    return configured or DEFAULT_AIAG_EDITION
+
+
+def rule_arl(rule_code: str) -> float | None:
+    """In-control ARL of one rule on its own: 1 / (probability of the pattern in one window of independent normal points). None for rules without one."""
+    prob = RULE_INFO.get(rule_code, (None, None))[1]
+    return None if not prob else 1.0 / prob
+
+
 PATTERN_CODES = frozenset({"R2_2OF3_2S", "R3_4OF5_1S", "R4_RUN_8", "R5_RUN_9", "R6_TREND_6", "R7_ALTERNATING_14", "R8_STRATIFICATION_15", "R9_MIXTURE_8",
                            "AIAG_RUN_7", "AIAG_TREND_7"})
 RUN_LENGTH_VARIANTS = frozenset({"R4_RUN_8", "R5_RUN_9", "AIAG_RUN_7"})          # one run-length variant per chart
 TREND_VARIANTS = frozenset({"R6_TREND_6", "AIAG_TREND_7"})                        # one trend-length variant per chart
+
+
+RUN_CHART_TYPE = "RUN_CHART"          # the chart type of a run chart: points about the median, no control limits
 
 
 class RuleNotAllowed(InvalidInput):
@@ -498,6 +566,8 @@ class RuleNotAllowed(InvalidInput):
 
 
 class RuleConflict(InvalidInput):
+    """409: two run-length (or two trend) variants enabled on one chart."""
+    status_code = 409
     code = "RULE_CONFLICT"
 
 
@@ -517,16 +587,72 @@ def check_rules_for_chart(codes, chart_type: str | None) -> None:
     smoothed = bool(ct and (ct.ewma or ct.cusum or ct.ewma_pred or ct.uses_span))
     for c in codes:
         bad = None
+        if ct is not None and ct.modified and c != "beyond_limit":
+            raise RuleNotApplicable(f"rule {c} is not applicable on a modified-limits chart: the limits are set by the specification, so only beyond_limit is used")
         if c in WESTGARD_CODES and chart_type != LEVEY_JENNINGS_CHART_TYPE:
             bad = "applies only to Levey-Jennings charts"
         elif c in PATTERN_CODES and smoothed:
-            bad = "is not valid on cumulative or smoothed statistics (EWMA, CUSUM, moving average)"
+            raise RuleNotApplicable(f"rule {c} is not valid on cumulative or smoothed statistics (EWMA, CUSUM, moving average)")
+        elif c == "RUNS_MEDIAN" and chart_type != RUN_CHART_TYPE:
+            bad = "applies only to run charts (charts without control limits)"
         elif c == "CUSUM_SIGNAL" and not (ct and ct.cusum):
             bad = "applies only to CUSUM charts"
         elif c == "EWMA_SIGNAL" and not (ct and ct.ewma):
             bad = "applies only to EWMA charts"
         if bad:
             raise RuleNotAllowed(f"rule {c} {bad}")
+
+
+MIN_POINTS = {"beyond_limit": 1, "R1_BEYOND_3S": 1, "R2_2OF3_2S": 3, "R3_4OF5_1S": 5, "R4_RUN_8": 8, "R5_RUN_9": 9, "AIAG_RUN_7": 7, "R6_TREND_6": 6, "AIAG_TREND_7": 7,
+              "R7_ALTERNATING_14": 14, "R8_STRATIFICATION_15": 15, "R9_MIXTURE_8": 8, "WG_1_3S": 1, "WG_2_2S": 2, "WG_R_4S": 2, "WG_4_1S": 4, "WG_10_X": 10,
+              "RUNS_MEDIAN": 20, "CUSUM_SIGNAL": 1, "EWMA_SIGNAL": 1, "1_3s": 1, "1_2s_warning": 1}
+LENGTH_PARAM_RULES = {"R4_RUN_8": 8, "R5_RUN_9": 9, "AIAG_RUN_7": 7, "WG_10_X": 10}
+RUN_LENGTH_RANGE = (5, 15)
+BOOL_PARAMS = ("require_both_sides", "allow_equal", "across_runs")
+RULE_HINTS = {
+    "R7_ALTERNATING_14": "alternation is a known sign of over-stratified data (two streams mixed, or alternating by design): check the subgrouping",
+    "R8_STRATIFICATION_15": "too-wide limits (an inflated sigma estimate) make this rule fire: check the sigma estimate and the subgrouping",
+}
+
+
+def min_points(code: str, params: Mapping[str, Any] | None = None) -> int:
+    """The number of points a rule needs before it can be evaluated (a length parameter overrides the default window)."""
+    base = MIN_POINTS.get(code, 1)
+    if code in LENGTH_PARAM_RULES and params and params.get("length") is not None:
+        return int(params["length"])
+    if code in ("R6_TREND_6", "AIAG_TREND_7", "R7_ALTERNATING_14", "R8_STRATIFICATION_15", "R9_MIXTURE_8") and params and params.get("length") is not None:
+        return int(params["length"])
+    return base
+
+
+def not_evaluable(codes_with_params, n_points: int) -> list[dict]:
+    """Rules that cannot be evaluated because the limit period holds fewer points than their window: [{rule_code, min_points, n_points, reason_code}]."""
+    out = []
+    for c, p in codes_with_params:
+        need = min_points(c, p)
+        if n_points < need:
+            out.append({"rule_code": c, "min_points": need, "n_points": int(n_points), "reason_code": "TOO_FEW_POINTS"})
+    return out
+
+
+def check_rule_params(plan) -> None:
+    """Rule options are validated: run lengths are whole numbers from 5 to 15, flags are booleans, a Westgard policy is 'reject' or 'warning'."""
+    for code, params in plan:
+        if not params:
+            continue
+        if not isinstance(params, Mapping):
+            raise BadArgument(f"rule {code}: params must be an object")
+        for k in BOOL_PARAMS:
+            if k in params and not isinstance(params[k], bool):
+                raise BadArgument(f"rule {code}: {k} must be true or false (got {str(params[k])[:20]})")
+        if "policy" in params and params["policy"] not in ("reject", "warning"):
+            raise BadArgument(f"rule {code}: policy must be reject or warning (got {str(params['policy'])[:20]})")
+        if "length" in params:
+            v = params["length"]
+            lo, hi = RUN_LENGTH_RANGE
+            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                if code in LENGTH_PARAM_RULES or code in ("R6_TREND_6", "AIAG_TREND_7", "R7_ALTERNATING_14", "R8_STRATIFICATION_15", "R9_MIXTURE_8"):
+                    raise BadArgument(f"rule {code}: length must be a whole number from {lo} to {hi} (got {str(v)[:20]})")
 
 
 def _check_signal(s: Signal, n: int, code: str) -> None:
@@ -542,11 +668,13 @@ def _plan(rule_set: str, custom_rules: Sequence[Mapping[str, Any]] | None, chart
           ) -> list[tuple[str, Mapping[str, Any] | None]]:
     if rule_set == CUSTOM:
         plan = [(r["rule_code"], r.get("params")) for r in (custom_rules or []) if r.get("enabled", True)]
+        check_rule_params(plan)
     elif rule_set in RULE_SETS:
         if (rule_set == "WESTGARD" and LEVEY_JENNINGS_CHART_TYPE is not None
                 and chart_type != LEVEY_JENNINGS_CHART_TYPE):
             raise InvalidInput("rule set WESTGARD applies only to Levey-Jennings charts")
-        plan = [(code, None) for code in RULE_SETS[rule_set]]
+        # the named rule set has no run column to read: R-4s uses the across-run form (two neighbouring results on opposite sides)
+        plan = [(code, {"across_runs": True} if code == "WG_R_4S" else None) for code in RULE_SETS[rule_set]]
     else:
         raise InvalidInput(f"unknown rule_set {rule_set!r}; expected one of {RULE_SET_NAMES}")
     for code, _ in plan:
@@ -559,7 +687,7 @@ def _plan(rule_set: str, custom_rules: Sequence[Mapping[str, Any]] | None, chart
             try:
                 check_rules_for_chart([code], chart_type)
                 return True
-            except RuleNotAllowed:
+            except (RuleNotAllowed, RuleNotApplicable):
                 return False
         plan = [(c, p) for c, p in plan if fits(c)] if rule_set != "WESTGARD" else plan
     return plan

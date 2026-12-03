@@ -45,11 +45,11 @@ def test_boundary_identical_readings_give_zero():
 
 # ---- edge cases ----
 
-def test_range_is_never_negative_and_rounded():
+def test_range_is_never_negative_and_unrounded():
     rng = np.random.default_rng(8)
     for _ in range(50):
         assert range_stat(rng.normal(size=int(rng.integers(2, 12)))).range >= 0
-    assert range_stat([0.1, 0.3]).range == 0.2          # 0.3 - 0.1 = 0.19999999999999998 before rounding
+    assert abs(range_stat([0.1, 0.3]).range - 0.2) <= 1e-12   # not rounded (quality gate 4.4)
 
 
 def test_range_needs_two_readings():
@@ -96,8 +96,10 @@ def test_existing_nothing_usable_returns_empty_groups():
 def test_route_by_all_sample_a(monkeypatch):
     r, _ = get(monkeypatch, SAMPLE_A, {"by": "all"})
     assert r.status_code == 200, r.text
-    assert r.json()["data"] == {"groups": [{"subgroup_id": None, "n": 10, "range": 5.0, "min": 11.0, "max": 16.0}],
-                                "n_skipped": 0, "hint": None}
+    assert r.json()["data"] == {"groups": [{"subgroup_id": None, "n": 10, "range": 5.0, "min": 11.0, "max": 16.0,
+                                            "range_not_recommended": False}],
+                                "n_skipped": 0, "hint": None, "range_not_recommended": False,
+                                "recommended_statistic": None}
     assert r.json()["meta"]["n_used"] == 10
 
 
