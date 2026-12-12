@@ -134,12 +134,14 @@ def cpmk(mean, sigma, target, lsl=None, usl=None) -> float | None:
 
 
 def capability_ratio_cr(sigma, lsl=None, usl=None) -> float | None:
-    """6 sigma / (USL - LSL) = 1 / Cp (sigma = 0 gives 0); None for a one-sided specification."""
+    """6 sigma / (USL - LSL) = 1 / Cp; None for a one-sided specification, and None when sigma is 0 or missing, like Cp (eval CAP-C07)."""
     lsl, usl = _finite_or_none("LSL", lsl), _finite_or_none("USL", usl)
     if lsl is None or usl is None:
         return None
     if not usl > lsl:
         raise BadArgument("USL must be above LSL")
+    if not _s(sigma):
+        return None
     return 6 * sigma / (usl - lsl)
 
 
@@ -243,6 +245,12 @@ def yield_stat(values, mean, sigma_overall, sigma_within, lsl=None, usl=None, co
 
 # ------------------------------------------------------------------ 36-37 DPMO, FPY / RTY
 
+def sigma_level_short_term(cpk_value: float | None) -> float | None:
+    """Short-term sigma level of the capability = 3 x Cpk (within sigma), eval CAP-C01 / C02. It is reported BESIDE sigma_level(), which stays the
+    Z-bench figure: for a centred process 3 x Cpk counts only the nearer limit, Z bench counts both tails."""
+    return None if cpk_value is None else 3.0 * cpk_value
+
+
 def dpu_dpo_dpmo(defects: float, units: float, opportunities: float | None, shift: float = SIGMA_SHIFT_DEFAULT) -> dict:
     """DPU = D/U, DPO = D/(U O), DPMO = 1e6 DPO, Poisson first-pass yield e^-DPU, Z_LT = isf(DPO) and sigma level Z_LT + shift. O null or 0 gives
     DPO / DPMO / Z None with reason OPPORTUNITIES_REQUIRED; DPO > 1 is flagged OPPORTUNITY_COUNT_TOO_LOW (no Z); D = 0 gives the 95 % upper
@@ -267,6 +275,8 @@ def dpu_dpo_dpmo(defects: float, units: float, opportunities: float | None, shif
     elif dpo < 1:
         out["z_lt"] = float(stats.norm.isf(dpo))
         out["sigma_level"] = out["z_lt"] + shift
+    else:                                                    # dpo = 1: no Z exists, and the caller is told why (eval DPM-C07)
+        out["reason_code"] = "ALL_OPPORTUNITIES_DEFECTIVE"
     return out
 
 
@@ -487,7 +497,8 @@ def anderson_darling_p(z) -> float:
     a2 = -n - np.sum((2 * i - 1) / n * (np.log(cdf) + np.log1p(-cdf[::-1])))
     a = a2 * (1 + 0.75 / n + 2.25 / n ** 2)
     if a >= 0.6:
-        p = math.exp(1.2937 - 5.709 * a + 0.0186 * a ** 2)
+        b = min(a, 5.709 / (2 * 0.0186))                    # past this turning point (about 153) the fit rises again and overflows; p is about 0 there
+        p = math.exp(1.2937 - 5.709 * b + 0.0186 * b ** 2)
     elif a > 0.34:
         p = math.exp(0.9177 - 4.279 * a - 1.38 * a ** 2)
     elif a > 0.2:

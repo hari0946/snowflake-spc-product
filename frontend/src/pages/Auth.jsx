@@ -2,15 +2,14 @@
 // thing a visitor sees: the rest of the app is behind them. A screen says that an account was created or that someone is signed in only after the backend said so.
 // The password is sent once, over this request, and is never kept in the page, in the browser's storage or in a request about anything else.
 import { useEffect, useRef, useState } from 'react';
-import baseLogo from '../assets/base-logo.png';
-import BrandMark from '../components/BrandMark.jsx';
+import AuthStage from '../auth/AuthStage.jsx';
 import { request } from '../lib/api.js';
 import { MIN_PASSWORD, checkCreate, checkLogin } from '../auth/validate.js';
 
-const FIELD = 'min-h-[46px] w-full rounded-[13px] border-[1.5px] border-line bg-card px-3.5 text-sm text-fg placeholder:text-mut/70 focus:border-orange focus:shadow-[0_0_0_4px_rgba(245,130,32,.16)] focus:outline-none';
-const GO = 'block min-h-12 w-full rounded-full border-0 text-sm text-white';
+const FIELD = 'min-h-12 w-full rounded-[13px] border-[1.5px] border-line bg-soft px-3.5 text-sm text-fg placeholder:text-mut/70 focus:border-orange focus:shadow-[0_0_0_4px_rgba(245,130,32,.16)] focus:outline-none';
+const GO = 'block min-h-[50px] w-full rounded-full border-0 text-[14.5px] text-white';
 const RED = `${GO} bg-[#c9302a] shadow-[0_14px_24px_-14px_rgba(201,48,42,.9)] hover:bg-[#b02823]`;
-const LINK = 'border-0 bg-transparent p-0 text-[13px] text-brand';
+const LINK = 'border-0 bg-transparent p-0 text-[13px] text-[#ff6b5f]';
 
 function Field({ id, label, error, extra, children }) {
   return (
@@ -71,7 +70,7 @@ export default function Auth({ pane, onPane, onDone, message }) {
   useEffect(() => {
     setValues((v) => ({ ...EMPTY, email: v.email }));
     setErrors({}); setShown(false); setNotice(null); setRefused(null);
-    heading.current?.focus();
+    heading.current?.focus({ preventScroll: true });        // on a narrow screen the introduction above the card stays in view
   }, [pane]);
 
   const set = (key, value) => { setValues((v) => ({ ...v, [key]: value })); setErrors((e) => ({ ...e, [key]: undefined })); setNotice(null); setRefused(null); };
@@ -99,7 +98,7 @@ export default function Auth({ pane, onPane, onDone, message }) {
   const refusal = refused && <p role="alert" data-refused className="m-0 mt-2 text-center text-[13px] font-semibold text-bad">{refused}</p>;
 
   const common = { errors, values, set };
-  const title = (text) => <h1 ref={heading} tabIndex={-1} className="m-0 mb-1.5 text-[26px] font-bold leading-tight outline-none">{text}</h1>;
+  const title = (text) => <h1 ref={heading} tabIndex={-1} className="m-0 mb-1.5 text-[27px] font-bold leading-tight outline-none">{text}</h1>;
   const lead = (text) => <p className="m-0 mb-5 text-[13.5px] leading-relaxed text-mut">{text}</p>;
   const tabs = (
     <div className="mb-[22px] flex gap-1 rounded-full border border-transparent bg-soft p-1">
@@ -114,36 +113,17 @@ export default function Auth({ pane, onPane, onDone, message }) {
   const tick = <div aria-hidden="true" className="mx-auto mb-4 grid size-[66px] place-items-center rounded-full bg-solid text-3xl text-white">i</div>;
 
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-bg [background:var(--glow),var(--bg)]">
-      <div className="grid min-h-full grid-cols-[minmax(0,1fr)] content-start min-[901px]:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] min-[901px]:content-stretch">
-        <section aria-label="About ordyn" className="auth-brand relative flex flex-col justify-between gap-4 overflow-hidden px-5 py-[22px] text-white min-[901px]:gap-7 min-[901px]:px-[52px] min-[901px]:py-11">
-          <div className="relative z-10 flex items-center gap-3 font-display text-3xl font-bold tracking-[.035em]">
-            <BrandMark className="size-[46px] rounded-[14px] bg-white p-[7px]" />ordyn
-          </div>
-          <div className="relative z-10">
-            <h2 className="m-0 max-w-[12.5em] text-[23px] font-bold leading-tight min-[901px]:mb-4 min-[901px]:text-[38px] min-[901px]:leading-[1.2]">
-              Know when your machines start to <em className="not-italic text-[#ff8a4c]">change.</em>
-            </h2>
-            <ul className="m-0 hidden list-none flex-col gap-3 p-0 min-[901px]:flex">
-              {['See which machine needs help first.', 'Read every result in simple words.', 'Check warnings before small changes grow.'].map((t) => (
-                <li key={t} className="flex gap-[11px] text-[14.5px] leading-normal text-[#ece6e1]">
-                  <span aria-hidden="true" className="grid size-[22px] shrink-0 place-items-center rounded-[7px] bg-[#c9302a] text-xs text-white">✓</span>{t}
-                </li>
-              ))}
-            </ul>
-          </div>
-          <div className="relative z-10 self-start rounded-[16px_6px] bg-white px-4 py-2.5 shadow-[0_18px_30px_-18px_rgba(0,0,0,.6)]">
-            <img src={baseLogo} width="640" height="239" alt="BASE Automation Technologies, Concept to Reality. CSIA Certified" className="block h-auto w-[170px] max-w-full min-[901px]:w-[230px]" />
-          </div>
-        </section>
+    <div className="front">
+      <div className="front-grid">
+        <AuthStage />
 
-        <main className="flex items-center justify-center px-4 pt-5 pb-9 min-[901px]:px-[22px] min-[901px]:py-9">
+        <main className="front-side">
           <div className="flex w-full max-w-[430px] flex-col gap-3.5">
             {message && <p role="status" data-message className="m-0 rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-[13px] font-semibold text-orange-ink">{message}</p>}
-            <div className="auth-card rounded-[28px_10px] border border-side-edge bg-card px-5 py-6 shadow-[0_34px_60px_-40px_rgba(44,46,45,.6)] min-[901px]:px-8 min-[901px]:py-[30px]">
+            <div className="front-card">
               {pane === 'login' && (
                 <form noValidate onSubmit={submit(checkLogin, '/api/v1/auth/login', (v) => ({ email: v.email, password: v.password, remember }))}>
-                  {tabs}{title('Welcome back')}{lead('Log in to see how your machines are doing.')}
+                  {tabs}{title('Welcome back')}{lead('Log in to see how your process is running.')}
                   <Field id="email" label="Work email" error={errors.email}>
                     {input('email', errors, values, set, { type: 'email', autoComplete: 'username', placeholder: 'name@company.com' })}
                   </Field>
@@ -152,7 +132,7 @@ export default function Auth({ pane, onPane, onDone, message }) {
                     <Password id="password" {...common} shown={shown} onShow={() => setShown((s) => !s)} autoComplete="current-password" />
                   </Field>
                   <label className="mt-0.5 mb-[18px] flex items-center gap-[9px] text-[13px] text-mut">
-                    <input type="checkbox" className="size-[17px] accent-[#2c2e2d]" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Keep me logged in on this computer (30 days)
+                    <input type="checkbox" className="size-[17px] accent-[#f58220]" checked={remember} onChange={(e) => setRemember(e.target.checked)} />Keep me logged in on this computer (30 days)
                   </label>
                   <button type="submit" disabled={sending} className={`${RED} disabled:opacity-60`}>{sending ? 'Logging in…' : 'Log in'}</button>
                   {refusal}

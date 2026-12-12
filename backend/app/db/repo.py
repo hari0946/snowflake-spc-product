@@ -1689,3 +1689,34 @@ async def insert_msa_study(param_id: int, study_type: str, study_date, n_parts: 
                         {"s": sid, "pt": part, "o": op, "tr": trial, "v": value, "r": rating, "ref": ref})
         return DictResult({"STUDY_ID": sid}, qid), qid
     return await run_in_threadpool(lambda: _run_transaction(work)[0])
+
+
+def _machine_readings(machine_id: Any, t_from, t_to, good_codes) -> tuple[str, dict[str, Any]]:
+    """SQL and parameters of a machine's readings that have a value and a good quality code, from t_from to t_to (both included)."""
+    codes = {f"q{i}": c for i, c in enumerate(good_codes)}
+    in_codes = ", ".join(f"%({k})s" for k in codes)
+    sql = ("SELECT p.PARAM_ID, COALESCE(m.PRODUCT_ID, '') AS PRODUCT_KEY, m.VALUE FROM DIM_PARAMETER p JOIN V_MEASUREMENT m ON m.PARAM_ID = p.PARAM_ID "
+           f"WHERE p.MACHINE_ID = %(m)s AND m.VALUE IS NOT NULL AND m.QUALITY IN ({in_codes}) AND m.MEASURED_AT >= %(a)s AND m.MEASURED_AT <= %(b)s")
+    return sql, {"m": machine_id, "a": _utc_naive(t_from), "b": _utc_naive(t_to), **codes}
+
+
+async def fetch_parameters_and_last_reading(machine_id: Any) -> FrameResult:
+    """Read only: every parameter of a machine with the time of its latest reading (NULL without readings)."""
+    return await fetch_frame(
+        "SELECT p.PARAM_ID, p.TAG, MAX(m.MEASURED_AT) AS LAST_AT FROM DIM_PARAMETER p LEFT JOIN V_MEASUREMENT m ON m.PARAM_ID = p.PARAM_ID "
+        "WHERE p.MACHINE_ID = %(m)s GROUP BY p.PARAM_ID, p.TAG", {"m": machine_id})
+
+
+async def fetch_base_statistics_of_machine(machine_id: Any, t_from, t_to, good_codes) -> FrameResult:
+    """Read only: per parameter and product, the count, mean, smallest, largest and sum of squared deviations of the readings of the period."""
+    sql, params = _machine_readings(machine_id, t_from, t_to, good_codes)
+    return await fetch_frame(
+        f"WITH r AS ({sql}), a AS (SELECT PARAM_ID, PRODUCT_KEY, COUNT(*) AS N, AVG(VALUE) AS MEAN, MIN(VALUE) AS LO, MAX(VALUE) AS HI FROM r GROUP BY PARAM_ID, PRODUCT_KEY) "
+        "SELECT a.PARAM_ID, a.PRODUCT_KEY, a.N, a.MEAN, a.LO, a.HI, SUM((r.VALUE - a.MEAN) * (r.VALUE - a.MEAN)) AS SS FROM r "
+        "JOIN a ON a.PARAM_ID = r.PARAM_ID AND a.PRODUCT_KEY = r.PRODUCT_KEY GROUP BY a.PARAM_ID, a.PRODUCT_KEY, a.N, a.MEAN, a.LO, a.HI", params)
+
+
+async def fetch_readings_of_machine(machine_id: Any, t_from, t_to, good_codes) -> FrameResult:
+    """Read only: the readings of a machine in the period (PARAM_ID, PRODUCT_KEY, VALUE)."""
+    sql, params = _machine_readings(machine_id, t_from, t_to, good_codes)
+    return await fetch_frame(sql, params)

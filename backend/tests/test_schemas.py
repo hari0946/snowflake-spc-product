@@ -775,8 +775,19 @@ def _logic_cases():
                 return call(c)
         return case
 
+    def history(c):
+        def answer(frame):
+            async def fn(*a, **k):
+                return repo.FrameResult(pd.DataFrame(frame), "q")
+            return fn
+        with mock.patch.object(repo, "fetch_parameters_and_last_reading", answer({"PARAM_ID": [1], "TAG": ["t"], "LAST_AT": [pd.Timestamp("2026-01-02")]})), \
+             mock.patch.object(repo, "fetch_base_statistics_of_machine", answer({"PARAM_ID": [1], "PRODUCT_KEY": ["p"], "N": [40], "MEAN": [2.0], "LO": [0.0], "HI": [4.0], "SS": [80.0]})), \
+             mock.patch.object(repo, "fetch_readings_of_machine", answer({"PARAM_ID": [1, 1], "PRODUCT_KEY": ["p", "p"], "VALUE": [2.0, 9.0]})):
+            return c.get("/api/v1/lines/M1/history-check")
+
     win = {"from": "2026-01-01T00:00:00Z", "to": "2026-01-02T00:00:00Z"}
     return {
+        ("GET", "/api/v1/lines/{line_id}/history-check"): history,
         ("GET", "/api/v1/charts/{chart_id}/status"): lambda c: c.get("/api/v1/charts/10/status"),
         ("GET", "/api/v1/lines/{line_id}/status"): lambda c: c.get("/api/v1/lines/M1/status"),
         ("GET", "/api/v1/lines/{line_id}/health-check"): lambda c: c.get("/api/v1/lines/M1/health-check"),

@@ -72,7 +72,7 @@ export const SOURCES = {
 export const DESIGN_NAMES = { lambda: 'EWMA λ', ewma_l: 'EWMA L', cusum_k: 'CUSUM k', cusum_h: 'CUSUM h' };
 /** Starting values of the sampling plan boxes (sample size, accept number): a common textbook example that the developer chose, NOT a plan of the plant. */
 export const STARTING_PLAN = { n: '50', c: '1', lot_size: '' };
-const NEEDS_BASELINE = 'Enter where the baseline ends (the limits are fixed from the readings up to that time) above.';
+const NEEDS_BASELINE = 'Enter where the baseline ends (the limits are fixed from the readings of the baseline period) above.';
 
 /** Starting values of the four boxes: common textbook values that the developer chose, NOT backend values. The person changes them to their own. */
 export const STARTING_DESIGN = { lambda: '0.2', ewma_l: '3', cusum_k: '0.5', cusum_h: '5' };
@@ -83,7 +83,7 @@ const typed = (limits) => (limits && (limits.lsl || limits.usl) ? { lsl: limits.
 
 /** The request an entry needs for a selection, or {why} when something the user must give is missing. */
 export function requestFor(source, selection) {
-  const { paramId, machineId, productId, from, to, size, ruleSet, design, others = [], limits, plan, baselineTo } = selection;
+  const { paramId, machineId, productId, from, to, size, ruleSet, design, others = [], limits, plan, baselineFrom, baselineTo, widen } = selection;
   if (source.why) return { why: source.why };
   if (source.oc) {
     if (!plan?.n || String(plan?.c ?? '') === '') return { why: NEEDS_PLAN };
@@ -100,6 +100,7 @@ export function requestFor(source, selection) {
     if (source.shape === 'pareto') return { path: '/api/v1/quality/pareto', query: { param_id: paramId, dimension: 'defect_class', from, to } };
     const path = { runChart: `${root}/run-chart`, histogram: `${root}/histogram`, normalCurve: `${root}/histogram`, boxPlot: `${root}/boxplot`, probabilityPlot: `${root}/probability-plot`,
       preControl: `${root}/pre-control`, gaugeStability: `${root}/gauge-stability` }[source.shape];
+    if (source.shape === 'gaugeStability' && widen) return { path, query: { ...base, widen_drift: true } };
     return { path, query: source.spec ? { ...base, ...typed(limits) } : base };      // the backend uses the limits saved with the measurement unless typed ones are sent
   }
   const p = source.preview;
@@ -111,7 +112,8 @@ export function requestFor(source, selection) {
     path: '/api/v1/charts/preview/series',
     query: {
       param_id: paramId, chart_type: p.type, ...base, subgroup_mode: p.grouped ? 'size' : 'column', subgroup_size: p.grouped ? size : undefined,
-      rule_set: ruleSet, ...settings, ...(p.query || {}), ...(p.spec ? typed(limits) : {}), ...(p.phase2 ? { baseline_to: baselineTo } : {}),
+      rule_set: ruleSet, ...settings, ...(p.query || {}), ...(p.spec ? typed(limits) : {}), ...(p.phase2 ? { ...(baselineFrom ? { baseline_from: baselineFrom } : {}), baseline_to: baselineTo } : {}),
+      ...(widen && !p.phase2 ? { widen_drift: true } : {}),      // the backend widens only when the readings drift
     },
   };
 }

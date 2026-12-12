@@ -11,7 +11,7 @@ from app.models import logic as M
 from app.models.schemas import Envelope, to_utc
 from app.responses import AUTH_RESPONSES, ERROR_RESPONSES
 from app.services import logic as svc
-from app.services import machine_health
+from app.services import history_health, machine_health
 
 charts = APIRouter(prefix="/api/v1/charts", tags=["spc-logic"], responses=ERROR_RESPONSES)
 signals = APIRouter(prefix="/api/v1/signals", tags=["spc-logic"], responses={**ERROR_RESPONSES, **AUTH_RESPONSES})
@@ -44,6 +44,15 @@ async def get_machine_health(line_id: str):
     """READ ONLY, stores nothing. healthy / unhealthy / not_checked from the machine's saved charts; see app.services.machine_health for the rule."""
     data, query_id = await machine_health.health_check(line_id)
     return Envelope(data=M.MachineHealthOut(**data), meta=build_meta(query_id))
+
+
+@lines.get("/{line_id}/history-check", response_model=Envelope[M.HistoryHealthOut])
+async def get_history_health(line_id: str, base_from: datetime | None = None, base_to: datetime | None = None,
+                             new_from: datetime | None = None, new_to: datetime | None = None):
+    """READ ONLY, stores nothing. The new period compared with the base period of the stored readings; see app.services.history_health for the rule."""
+    naive = lambda t: None if t is None else to_utc(t).replace(tzinfo=None)
+    data, query_id = await history_health.history_check(line_id, naive(base_from), naive(base_to), naive(new_from), naive(new_to))
+    return Envelope(data=M.HistoryHealthOut(**data), meta=build_meta(query_id))
 
 
 @lines.get("/{line_id}/reaction-metrics", response_model=Envelope[M.ReactionMetricsOut])

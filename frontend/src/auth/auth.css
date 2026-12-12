@@ -1,0 +1,74 @@
+/* The front page (log in, create account, logged out), after the design home-3d.html. It is dark in every theme: the theme switcher belongs to the pages behind it. */
+@layer components {
+  .front {
+    color-scheme: dark;
+    --bg: #111416; --panel: #1a1e21; --line: #343c42; --fg: #e8ecee; --mut: #a7b1b7; --card: #1a1e21; --soft: #242a2e; --solid: #38444d;
+    --side-edge: #2d343a; --orange-ink: #ff9a4d; --bad: #ff7b72;
+    position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: var(--bg); color: var(--fg);
+  }
+  .front-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(380px, .7fr); min-height: 100%; }
+  .front-side { display: flex; align-items: center; justify-content: center; padding: 34px 24px; background: radial-gradient(700px 440px at 100% 0, rgb(245 130 32 / .11), rgb(245 130 32 / 0) 70%), var(--bg); }
+  .front-card { border: 1px solid var(--side-edge); border-radius: 28px 10px; background: var(--panel); padding: 30px 32px; box-shadow: 0 40px 70px -40px rgb(0 0 0 / .8); }
+
+  .stage { position: relative; overflow: hidden; min-height: 680px; color: #e8ecee; background: radial-gradient(1100px 700px at 28% 12%, #3a3f41 0, #272a29 52%, #1b1e1d 100%); }
+  .stage > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  .stage-flat { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 16%; }
+  .stage-flat svg { width: min(86%, 720px); height: auto; }
+  .stage-scrim { position: absolute; right: 0; bottom: 0; left: 0; height: 56%; pointer-events: none; background: linear-gradient(0deg, rgb(24 27 26 / .97) 0, rgb(24 27 26 / .86) 42%, rgb(24 27 26 / 0) 100%); }
+  .stage-top { position: absolute; top: 34px; right: 44px; left: 44px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  .stage-brand { display: flex; align-items: center; gap: 13px; }
+  .stage-tile { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border-radius: 14px 6px; background: #fff; }
+  .stage-tile svg { width: 32px; height: 32px; }
+  .stage-brand b { display: block; font: 700 28px/1.1 var(--font-display); letter-spacing: .035em; }
+  .stage-brand small { display: block; margin-top: 3px; font: 600 11.5px/1.3 var(--font-body); letter-spacing: .06em; color: #d8d1cb; }
+  .stage-plate { flex: none; border-radius: 14px 5px; background: #fff; padding: 8px 12px; box-shadow: 0 16px 28px -16px rgb(0 0 0 / .7); }
+  .stage-plate img { display: block; width: 150px; height: auto; }
+  .stage-legend { position: absolute; top: 112px; right: 44px; display: flex; flex-direction: column; gap: 6px; border: 1px solid rgb(255 255 255 / .12); border-radius: 14px 6px; background: rgb(20 23 22 / .55); padding: 9px 13px; font-size: 12px; color: #d5cfca; backdrop-filter: blur(6px); }
+  .stage-legend span { display: flex; align-items: center; gap: 9px; }
+  .stage-legend i { display: inline-block; flex: none; width: 18px; height: 0; border-top: 2px solid #eef2f4; }
+  .stage-legend i.limit { border-top: 2px dashed #f58220; }
+  .stage-legend i.dot { width: 10px; height: 10px; border: 0; border-radius: 50%; background: #e0382f; box-shadow: 0 0 0 3px rgb(224 56 47 / .3); }
+  .stage-lane { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; font: 700 11px var(--font-mono); letter-spacing: .03em; white-space: nowrap; color: #cdd5d9; will-change: transform; }
+  .stage-lane em { margin-left: 6px; font-style: normal; color: #79858c; }
+  .stage-callout { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; will-change: transform, opacity; }
+  .stage-callout div { position: relative; width: 236px; margin: -76px 0 0 20px; border: 1px solid rgb(224 56 47 / .7); border-radius: 14px 6px; background: rgb(32 36 38 / .88); padding: 10px 14px 11px; box-shadow: 0 18px 30px -16px rgb(0 0 0 / .8); backdrop-filter: blur(6px); }
+  .stage-callout div::before { content: ""; position: absolute; bottom: 8px; left: -20px; width: 20px; height: 1px; background: #e0382f; transform: rotate(18deg); transform-origin: right bottom; }
+  .stage-callout.flip div { margin-left: -256px; }
+  .stage-callout.flip div::before { right: -20px; left: auto; transform: rotate(-18deg); transform-origin: left bottom; }
+  .stage-callout.moved div::before { display: none; }
+  .stage-callout b { display: flex; align-items: center; gap: 8px; font: 700 13px var(--font-body); color: #fff; }
+  .stage-callout b::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: #e0382f; }
+  .stage-callout span { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: #d8d1cb; }
+
+  .stage-copy { position: absolute; right: 44px; bottom: 42px; left: 44px; }
+  .stage-pill { display: inline-flex; align-items: center; gap: 9px; border: 1px solid rgb(255 255 255 / .16); border-radius: 999px; background: rgb(255 255 255 / .06); padding: 6px 14px 6px 10px; font: 600 12px var(--font-body); letter-spacing: .04em; color: #e6e0db; }
+  .stage-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #f58220; box-shadow: 0 0 0 4px rgb(245 130 32 / .25); }
+  .stage-copy h2 { max-width: 11.5em; margin: 14px 0 12px; font: 700 clamp(34px, 4.2vw, 56px)/1.04 var(--font-display); letter-spacing: -.01em; text-wrap: wrap; }
+  .stage-copy h2 em { font-style: normal; background: linear-gradient(100deg, #ffb066, #f58220 45%, #ff5a4f); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .stage-copy p { max-width: 35em; margin: 0 0 16px; font-size: 16px; line-height: 1.65; color: #ddd7d2; }
+  .stage-copy ul { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 0; padding: 0; list-style: none; }
+  .stage-copy li { display: flex; align-items: center; gap: 10px; font-size: 14.5px; color: #eee9e5; }
+  .stage-copy li::before { content: "\2713"; display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: #c9302a; font-size: 12px; color: #fff; }
+
+  @media (max-width: 980px) {
+    .front-grid { grid-template-columns: minmax(0, 1fr); }
+    .front-side { padding: 26px 16px 40px; }
+    .front-card { padding: 24px 20px; }
+    .stage { min-height: 660px; }
+    .stage-top { top: 20px; right: 20px; left: 20px; }
+    .stage-copy { right: 20px; bottom: 26px; left: 20px; }
+    .stage-plate { padding: 6px 9px; }
+    .stage-plate img { width: 104px; }
+    .stage-brand b { font-size: 23px; }
+    .stage-brand small { font-size: 10.5px; }
+    .stage-tile { width: 42px; height: 42px; }
+    .stage-pill { padding: 6px 12px 6px 9px; font-size: 11px; letter-spacing: 0; }
+    .stage-legend, .stage-lane { display: none; }
+    .stage-scrim { height: 70%; }
+    .stage-callout { max-width: 210px; }
+    .stage-callout div { width: 206px; }
+    .stage-callout.flip div { margin-left: -226px; }
+    .stage-copy p { font-size: 15px; }
+    .stage-copy ul { flex-direction: column; gap: 9px; }
+  }
+}

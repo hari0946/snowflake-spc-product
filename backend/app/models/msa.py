@@ -217,6 +217,7 @@ class StabilityOut(BaseModel):
 class ReadingsStabilityOut(StabilityOut):
     """The stability of the readings of a parameter, treated as repeated readings of one master: the stability answer plus the time of each reading."""
     times: list[UtcDatetime]
+    wide: bool = False      # widen_drift was applied: wide lines for drifting readings, not a gauge check
 
 
 class MsaReadingIn(BaseModel):

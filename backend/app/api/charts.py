@@ -127,13 +127,16 @@ async def preview_series(
     usl: float | None = Query(default=None, allow_inf_nan=False, description="specification limit typed by the person, used for this request only; nothing is saved"),
     shewhart_l: float | None = Query(default=None, gt=0, allow_inf_nan=False, description="CUSUM only: turns the combined Shewhart and CUSUM scheme on for this preview, with this Shewhart limit L"),
     fir_fraction: float | None = Query(default=None, ge=0, lt=1, allow_inf_nan=False, description="CUSUM only: the head start f (0 <= f < 1) of the fast initial response CUSUM, for this preview"),
-    baseline_to: datetime | None = Query(default=None, description="Phase II preview: the limits are fixed from the readings from `from` to this time (as freezing them would), and the later readings are judged against them. Nothing is saved."),
+    baseline_from: datetime | None = Query(default=None, description="Phase II preview: where the baseline starts (default: `from`); only with baseline_to"),
+    baseline_to: datetime | None = Query(default=None, description="Phase II preview: the limits are fixed from the readings from `baseline_from` to this time (as freezing them would), and the later readings are judged against them. Nothing is saved."),
+    widen_drift: bool = Query(default=False, description="when the readings drift (lag-1 autocorrelation above 0.5), draw the lines of this preview from the spread of all plotted points (centre +/- 3 s); not standard control limits"),
 ) -> JSONResponse:
     """Read only: SAVES NOTHING. The chart that these settings would give, from the real readings, with trial limits. No chart, limit or signal is stored.
     The answer is that of GET /api/v1/charts/{chart_id}/series itself, run inside the server for a chart that exists only during this request."""
     from app.db import repo
     from app.services import charts as chart_service
     from app.services.page_statistics import _call
+    from app.spc import drift_limits
     chart_service._chart_type(chart_type)
     if subgroup_mode == "size" and subgroup_size is None:
         raise InvalidInput("subgroup_size is required when subgroup_mode is 'size'")
@@ -144,10 +147,15 @@ async def preview_series(
         row["RULES"] = [{"RULE_CODE": "SHEWHART_CUSUM", "ENABLED": True, "PARAMS": {"L": shewhart_l}}]
     if fir_fraction is not None:
         row["FIR_FRACTION"] = fir_fraction
+    if baseline_from is not None and baseline_to is None:
+        raise InvalidInput("'baseline_from' needs 'baseline_to'")
     if baseline_to is not None:
         if not from_ < baseline_to < to:
             raise InvalidInput("'baseline_to' must be after 'from' and before 'to'")
-        row["BASELINE_FROM"], row["BASELINE_TO"] = from_, baseline_to
+        start = from_ if baseline_from is None else baseline_from
+        if baseline_from is not None and not from_ <= baseline_from < baseline_to:
+            raise InvalidInput("'baseline_from' must not be before 'from', and must be before 'baseline_to'")
+        row["BASELINE_FROM"], row["BASELINE_TO"] = start, baseline_to
     # the same stream rule as when a chart is created: several machines or products need an explicit choice
     await chart_service._create_checks(SimpleNamespace(param_id=param_id, machine_id=machine_id, product_id=product_id, baseline_from=from_, baseline_to=to),
                                        chart_service._chart_type(chart_type))
@@ -160,11 +168,25 @@ async def preview_series(
             from app.services import logic as lsvc          # the same refusals as a real freeze: too few readings, unexplained out-of-limit points, ...
             await chart_service.freeze_limits(repo.PREVIEW_CHART_ID, "preview", None, lsvc.make_freeze_guard(False, False, False, None, []))
         answer = await _call(request.app, "GET", f"/api/v1/charts/{repo.PREVIEW_CHART_ID}/series", query)
+        if widen_drift and baseline_to is None and answer["status"] == 200 and chart_type in drift_limits.WIDE_CHARTS:
+            await _widen_if_drifting(answer["body"]["data"], row, from_, to, panel, view)
     return JSONResponse(answer["body"], status_code=answer["status"])
+
+
+async def _widen_if_drifting(data: dict, row: dict, from_: datetime, to: datetime, panel: str, view: str) -> None:
+    """Draw wide lines on one series answer when the chart's readings drift. Changes the answer only; nothing is saved."""
+    from app.services import charts as chart_service
+    from app.spc import drift_limits
+    from app.spc.charts_variables import autocorrelation_check
+    readings = (await chart_service.load_measurements(row, from_, to)).frame["VALUE"].to_numpy(dtype="float64")
+    r1, linked = autocorrelation_check(readings)
+    if linked and r1 > 0:
+        drift_limits.widen(data, row["CHART_TYPE"], panel, view)
 
 
 @router.get("/{chart_id}/series", response_model=Union[Envelope[SeriesOut], Envelope[SpreadSeriesOut]])
 async def get_series(
+    request: Request,
     chart_id: int,
     _mp: None = Depends(modified_params),
     from_: datetime = Query(alias="from"),
@@ -178,8 +200,19 @@ async def get_series(
     override_spread_gate: str | None = Query(default=None, description="refused for every role (403): the spread gate is not a per-user setting"),
     spec_lines: bool = Query(default=False, description="ask for the specification lines; 400 on a chart of statistics (X-bar, R, S, P ...)"),
     zones: bool = Query(default=False, description="ask for the zone lines; 400 RULE_NOT_APPLICABLE on charts without meaningful zones (MR, EWMA, CUSUM, moving average), 409 without frozen limits"),
+    widen_drift: bool = Query(default=False, description="a chart WITHOUT fixed limits whose readings drift is drawn with wide lines (centre +/- 3 s); fixed limits are never changed"),
 ) -> Envelope[SeriesOut] | Envelope[SpreadSeriesOut]:
     """panel=main (default): the plotted chart. panel=spread: the R chart of an XBAR_R chart (SpreadSeriesOut)."""
+    if widen_drift:
+        from app.services.charts import _chart_or_404
+        from app.services.page_statistics import _call
+        from app.spc import drift_limits
+        row = (await _chart_or_404(chart_id)).row
+        answer = await _call(request.app, "GET", f"/api/v1/charts/{chart_id}/series", {k: v for k, v in request.query_params.items() if k != "widen_drift"})
+        data = answer["body"].get("data") if answer["status"] == 200 else None
+        if data and row["CHART_TYPE"] in drift_limits.WIDE_CHARTS and all(l.get("limit_id") is None for l in data["limits"]):
+            await _widen_if_drifting(data, row, from_, to, panel, view)
+        return JSONResponse(answer["body"], status_code=answer["status"])
     if zones:
         from app.errors import PreconditionFailed as _PF, RuleNotApplicable as _RNA
         from app.services.charts import _chart_or_404, _chart_type

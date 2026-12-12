@@ -119,6 +119,7 @@ def _indices(values, groups, lsl, usl, target, confidence, interval, cpm_sigma, 
     d["z_bench_capped"] = bool(zo and zo["z_bench_capped"])
     sl = cap.sigma_level(zo["z_bench"] if zo else None, zw["z_bench"] if zw else None, shift)
     d.update(sigma_level=sl["sigma_level"], sigma_level_basis=sl["sigma_level_basis"], z_shift_actual=sl["z_shift_actual"])
+    d["sigma_level_st"] = cap.sigma_level_short_term(d["cpk"])
     if zw and zw["z_bench"] is not None:
         zs = cap.z_shift(zw["z_bench"], shift, zo["z_bench"] if zo and zo["z_bench"] is not None else None)
         d.update(z_st=zs["z_st"], z_lt_conventional=zs["z_lt_conventional"], z_lt_measured=zs["z_lt_measured"],

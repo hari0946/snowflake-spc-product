@@ -181,7 +181,7 @@ def _k_of_m(ctx: RuleContext, code: str, k: int, m: int, j: int, severity: str) 
     """At least k of the last m points beyond zone line j on the same side, the current point being one of them."""
     out: list[Signal] = []
     n = len(ctx.x)
-    if n < m:                                               # fewer points in the limit period than the window: not evaluable (see not_evaluable)
+    if n < k:                                               # fewer points than the rule counts: not evaluable (see not_evaluable); eval NEL-20
         return out
     for side, flags in (("UPPER", _above(ctx, j)), ("LOWER", _below(ctx, j))):
         for i in range(n):                                  # a window at the start of the segment holds the points available so far
@@ -339,11 +339,12 @@ def _r7(ctx, params=None):
 
 @register("R8_STRATIFICATION_15")
 def _r8(ctx, params=None):
-    """Nelson N7: 15 consecutive points strictly within 1 sigma of the centre line (|z| = 1 breaks the run)."""
+    """Nelson N7: 15 consecutive points within 1 sigma of the centre line; a point exactly on 1 sigma counts as within (eval NEL-29).
+    The distance to the line is rounded to 9 decimals, as for the 3-sigma limits."""
     L = int(_p(params, "length", 15))
     if not np.allclose(ctx.ucl - ctx.cl, ctx.cl - ctx.lcl, rtol=1e-9, atol=1e-12):
         return []                                               # the rule needs symmetric zones: with unequal half-widths "within 1 sigma" has no single meaning
-    inside = (ctx.x < ctx.zone_upper[0]) & (ctx.x > ctx.zone_lower[0])
+    inside = (np.round(ctx.x - ctx.zone_upper[0], 9) <= 0) & (np.round(ctx.zone_lower[0] - ctx.x, 9) <= 0)
     out, run = [], 0
     for i, f in enumerate(inside):
         run = run + 1 if f else 0
@@ -603,12 +604,14 @@ def check_rules_for_chart(codes, chart_type: str | None) -> None:
             raise RuleNotAllowed(f"rule {c} {bad}")
 
 
-MIN_POINTS = {"beyond_limit": 1, "R1_BEYOND_3S": 1, "R2_2OF3_2S": 3, "R3_4OF5_1S": 5, "R4_RUN_8": 8, "R5_RUN_9": 9, "AIAG_RUN_7": 7, "R6_TREND_6": 6, "AIAG_TREND_7": 7,
+MIN_POINTS = {"beyond_limit": 1, "R1_BEYOND_3S": 1, "R2_2OF3_2S": 2, "R3_4OF5_1S": 4, "R4_RUN_8": 8, "R5_RUN_9": 9, "AIAG_RUN_7": 7, "R6_TREND_6": 6, "AIAG_TREND_7": 7,
               "R7_ALTERNATING_14": 14, "R8_STRATIFICATION_15": 15, "R9_MIXTURE_8": 8, "WG_1_3S": 1, "WG_2_2S": 2, "WG_R_4S": 2, "WG_4_1S": 4, "WG_10_X": 10,
               "RUNS_MEDIAN": 20, "CUSUM_SIGNAL": 1, "EWMA_SIGNAL": 1, "1_3s": 1, "1_2s_warning": 1}
 LENGTH_PARAM_RULES = {"R4_RUN_8": 8, "R5_RUN_9": 9, "AIAG_RUN_7": 7, "WG_10_X": 10}
 RUN_LENGTH_RANGE = (5, 15)
 BOOL_PARAMS = ("require_both_sides", "allow_equal", "across_runs")
+# every option some rule reads; anything else is a typing mistake that would otherwise be ignored without a word (eval NEL-45)
+KNOWN_PARAMS = frozenset(BOOL_PARAMS) | {"length", "policy", "run_ids", "min_n", "k", "h", "restarts", "lambda", "L"}
 RULE_HINTS = {
     "R7_ALTERNATING_14": "alternation is a known sign of over-stratified data (two streams mixed, or alternating by design): check the subgrouping",
     "R8_STRATIFICATION_15": "too-wide limits (an inflated sigma estimate) make this rule fire: check the sigma estimate and the subgrouping",
@@ -642,6 +645,9 @@ def check_rule_params(plan) -> None:
             continue
         if not isinstance(params, Mapping):
             raise BadArgument(f"rule {code}: params must be an object")
+        unknown = sorted(str(k)[:20] for k in params if k not in KNOWN_PARAMS)
+        if unknown:
+            raise BadArgument(f"rule {code}: unknown option {', '.join(unknown[:5])}")
         for k in BOOL_PARAMS:
             if k in params and not isinstance(params[k], bool):
                 raise BadArgument(f"rule {code}: {k} must be true or false (got {str(params[k])[:20]})")

@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { request } from '../lib/api.js';
 import { words } from '../lib/format.js';
+import HistoryHealth from '../components/HistoryHealth.jsx';
 
 const CARD = 'plant-card min-w-0 rounded-[22px_8px] border border-side-edge bg-card shadow-[0_18px_34px_-28px_rgba(44,46,45,.55)]';
 const PILL = 'whitespace-nowrap rounded-full border border-solid bg-card px-3.5 py-2 text-xs text-fg hover:bg-solid hover:text-white';
@@ -75,6 +76,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export default function PlantHealth({ onOpen }) {
   const [state, reload] = useMachines();
+  const [history, setHistory] = useState(false);             // the history section has something to show
   const machines = state.status === 'ok' ? state.machines : [];
   const loaded = machines.filter((m) => m.cases);
   const failed = machines.filter((m) => !m.cases);
@@ -85,6 +87,8 @@ export default function PlantHealth({ onOpen }) {
     ['Healthy', number('Healthy'), 'Every saved chart has fixed limits, a reading from the last 24 hours and no unacknowledged warning in its latest 25 points.'],
     ['Unhealthy', number('Unhealthy'), 'A chart has an unacknowledged warning in its latest 25 points.'],
   ];
+
+  const live = number('Healthy') + number('Unhealthy') > 0;      // at least one machine could be judged on current readings
 
   return (
     <div className="flex flex-col gap-3.5">
@@ -99,7 +103,10 @@ export default function PlantHealth({ onOpen }) {
 
       {state.status === 'ok' && machines.length > 0 && (
         <>
-          <dl aria-label="Machine health counts" className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-3.5">
+          <HistoryHealth ids={machines.map((m) => m.id)} onShown={setHistory} />
+          {history && <h2 className="m-0 mt-2 text-xl font-bold">Live check <span className="text-xs font-normal text-mut">needs saved charts with fixed limits and a reading from the last 24 hours</span></h2>}
+          {history && !live && <p className="m-0 text-[13.5px]">No machine can be checked live: your readings are not current. Use the history result above.</p>}
+          {(!history || live) && <dl aria-label="Machine health counts" className="m-0 grid grid-cols-[repeat(auto-fit,minmax(min(200px,100%),1fr))] gap-3.5">
             {counts.map(([name, n, meaning]) => (
               <div key={name} data-health-count={name} className={`${CARD} px-[18px] py-3.5`}>
                 <dt className="text-[13px] font-bold">{name}</dt>
@@ -107,7 +114,7 @@ export default function PlantHealth({ onOpen }) {
                 <dd className="m-0 text-[12px] leading-snug text-mut">{meaning}</dd>
               </div>
             ))}
-          </dl>
+          </dl>}
           <p className="m-0 text-[12.5px] leading-normal text-mut">Healthy and unhealthy come from the chart checks only. They say nothing about Cpk, OEE or faults of the equipment. Checking saves nothing.</p>
           <div className={`${CARD} px-[22px] py-5`}>
             <h2 className="m-0 mb-1.5 text-2xl font-bold leading-tight" data-headline>
@@ -144,7 +151,7 @@ export default function PlantHealth({ onOpen }) {
             </ol>
           </div>
 
-          <Heading title="All machines" extra={plural(machines.filter((m) => healthOf(m) !== 'Not checked').length, 'machine')} />
+          {(!history || live) && <Heading title="All machines" extra={plural(machines.filter((m) => healthOf(m) !== 'Not checked').length, 'machine')} />}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(min(240px,100%),1fr))] gap-3.5">
             {machines.filter((m) => healthOf(m) !== 'Not checked').map((m) => (
               <article key={m.id} data-machine={m.id} className={`${CARD} flex flex-col gap-2.5 px-4 py-3.5`}>

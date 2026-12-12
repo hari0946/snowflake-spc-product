@@ -351,6 +351,7 @@ async def get_gauge_stability(
     to: datetime = Query(),
     machine_id: str = Query(min_length=1),
     product_id: str = Query(min_length=1),
+    widen_drift: bool = Query(default=False, description="readings that drift are drawn with wide lines (mean +/- 3 s); the drawing is then not a gauge check"),
 ) -> Envelope[ReadingsStabilityOut]:
     """Gauge stability of the window's readings, treated as repeated readings of one master part (the parameter's TARGET is its reference value when set).
     Read only: nothing is stored."""
@@ -358,6 +359,12 @@ async def get_gauge_stability(
     if not t_from < t_to:
         raise InvalidInput("'from' must be before 'to'")
     out = await svc.gauge_stability_of_parameter(param_id, t_from, t_to, machine_id, product_id)
+    if widen_drift:
+        from app.spc import drift_limits
+        from app.spc.charts_variables import autocorrelation_check
+        r1, linked = autocorrelation_check([p["value"] for p in out.data["points"]])
+        if linked and r1 > 0:
+            drift_limits.widen_gauge(out.data)
     return Envelope(data=ReadingsStabilityOut(**out.data), meta=build_meta(out.query_id, out.counts))
 
 

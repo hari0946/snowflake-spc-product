@@ -12,7 +12,7 @@ export default function WatchChart({ applied, parameter, onSaved }) {
     let chartId = null;
     try {
       const made = await request('/api/v1/charts', { body: { param_id: applied.paramId, chart_type: 'I_MR', subgroup_mode: 'column', rule_set: 'WE', machine_id: applied.machineId,
-        product_id: applied.productId, baseline_from: applied.from, baseline_to: applied.baselineTo } });
+        product_id: applied.productId, baseline_from: applied.baselineFrom || applied.from, baseline_to: applied.baselineTo } });
       chartId = made.data.chart_id;
       await request(`/api/v1/charts/${chartId}/limits/freeze`, { method: 'POST', body: {} });
       setState({ status: 'done', chartId });
@@ -25,7 +25,7 @@ export default function WatchChart({ applied, parameter, onSaved }) {
     <div data-watch className="chart-box rounded-[18px_8px] border border-line bg-card px-[18px] py-3.5 text-[13px]">
       <b className="block text-sm">Watch this measurement</b>
       <p className="m-0 mt-1 leading-normal text-mut">
-        Saves an individuals chart for machine {applied.machineId} and fixes its limits from the readings up to the baseline end above. Plant health and Warnings then check this machine for warnings.
+        Saves an individuals chart for machine {applied.machineId} and fixes its limits from the readings of the baseline period above. Plant health and Warnings then check this machine for warnings.
         The charts on this page are only pictures: they save nothing and raise no warnings.
       </p>
       <button type="button" disabled={!ready || state.status === 'saving' || state.status === 'done'} onClick={save}

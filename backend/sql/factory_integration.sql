@@ -1,12 +1,13 @@
--- The real factory data (FACTORY_DB.RAW) as readings, inspections and events of the app, in SPC_APP.DEV. ADDITIVE: new views, two new parameter rows, read-only grants.
+-- The factory schema was first called RAW; it was found renamed to BRONZE on 2026-12-07.
+-- The real factory data (FACTORY_DB.BRONZE) as readings, inspections and events of the app, in SPC_APP.DEV. ADDITIVE: new views, two new parameter rows, read-only grants.
 -- Nothing in FACTORY_DB is changed (only SELECT is granted), and no existing row of the app is changed or deleted.
 -- Choices made with the product owner (2026-12-02): scrap plus rework count as defective; the machine is called OP20; groups of 10 minutes; every FAULTED period of
 -- the OP20 state is one event. The messages carry no product, so their readings carry the label NOT_RECORDED, and no quality code, so they are marked 192 (good).
 USE ROLE ACCOUNTADMIN;
 GRANT USAGE ON DATABASE FACTORY_DB TO ROLE SPC_ADMIN;
-GRANT USAGE ON SCHEMA FACTORY_DB.RAW TO ROLE SPC_ADMIN;
-GRANT SELECT ON TABLE FACTORY_DB.RAW.MQTT_PRODUCTION_STREAM TO ROLE SPC_ADMIN;
-GRANT SELECT ON TABLE FACTORY_DB.RAW.OPCUA_OP20_STREAM TO ROLE SPC_ADMIN;
+GRANT USAGE ON SCHEMA FACTORY_DB.BRONZE TO ROLE SPC_ADMIN;
+GRANT SELECT ON TABLE FACTORY_DB.BRONZE.MQTT_PRODUCTION_STREAM TO ROLE SPC_ADMIN;
+GRANT SELECT ON TABLE FACTORY_DB.BRONZE.OPCUA_OP20_STREAM TO ROLE SPC_ADMIN;
 
 USE ROLE SPC_ADMIN;
 USE SECONDARY ROLES NONE;
@@ -22,7 +23,7 @@ SELECT CONVERT_TIMEZONE('UTC', EVENT_TIME)::TIMESTAMP_NTZ AS TS,
        PARSE_JSON(PAYLOAD):scrap_count::NUMBER AS SCRAP,
        PARSE_JSON(PAYLOAD):rework_count::NUMBER AS REWORK,
        PARSE_JSON(PAYLOAD):parts_per_hour::FLOAT AS PARTS_PER_HOUR
-FROM FACTORY_DB.RAW.MQTT_PRODUCTION_STREAM
+FROM FACTORY_DB.BRONZE.MQTT_PRODUCTION_STREAM
 WHERE PARSE_JSON(PAYLOAD):event_type::STRING = 'LINE_STATUS' AND EVENT_TIME IS NOT NULL;
 
 -- The readings: parts per hour of each message.
@@ -54,7 +55,7 @@ HAVING SUM(D_TOTAL) >= 1;
 CREATE OR REPLACE VIEW SPC_APP.DEV.FACTORY_EVENT AS
 WITH s AS (
     SELECT CONVERT_TIMEZONE('UTC', EVENT_TIME)::TIMESTAMP_NTZ AS TS, STATE
-    FROM FACTORY_DB.RAW.OPCUA_OP20_STREAM
+    FROM FACTORY_DB.BRONZE.OPCUA_OP20_STREAM
     WHERE EVENT_TIME IS NOT NULL AND STATE <> 'TEST_ROW'),
 c AS (SELECT TS, STATE, LAG(STATE) OVER (ORDER BY TS) AS PREV_STATE FROM s),
 b AS (SELECT TS, STATE, LEAD(TS) OVER (ORDER BY TS) AS NEXT_TS FROM c WHERE PREV_STATE IS NULL OR STATE <> PREV_STATE)

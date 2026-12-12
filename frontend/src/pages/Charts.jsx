@@ -9,7 +9,7 @@ export default function Charts({ group, search, onSearch, onTitle }) {
   const [open, setOpen] = useState(null);                  // 'mine' | 'catalogue': an open chart takes the whole page
   const mine = useCallback((name) => { setOpen(name ? 'mine' : null); onTitle(name); }, [onTitle]);
   const catalogue = useCallback((name) => { setOpen(name ? 'catalogue' : null); onTitle(name); }, [onTitle]);
-  const saved = (applied) => (group === 'all' ? <MyCharts paramId={applied.paramId} from={applied.from} to={applied.to} reloadKey={version} onTitle={mine} /> : null);
+  const saved = (applied) => (group === 'all' ? <MyCharts paramId={applied.paramId} from={applied.from} to={applied.to} widen={applied.widen} reloadKey={version} onTitle={mine} /> : null);
   return (
     <div className="contents [&[hidden]]:hidden">
       <Catalogue group={group} search={search} onSearch={onSearch} onTitle={catalogue} onWatched={() => setVersion((n) => n + 1)} saved={saved} />

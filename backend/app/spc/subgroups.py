@@ -160,7 +160,7 @@ def subgroup_mean_range_and_standard_deviation(values, keys, times) -> SubgroupS
     R and S need n_j >= 2: a one-reading subgroup keeps its xbar and median and has r = s = None. Identical readings give
     r = 0 and s = 0. Subgroups are the readings sharing a key, numbered in order of first appearance; readings without a
     key belong to no subgroup. t is the time of the subgroup's last reading. Not rounded.
-    No readings in any subgroup raises InsufficientData(0, 1)."""
+    No readings in any subgroup raises InsufficientData(0, 1); no subgroup of 2 or more readings raises InsufficientData(1, 2)."""
     x = np.asarray(values, dtype="float64")
     if x.ndim != 1 or not np.all(np.isfinite(x)):
         raise ValueError("values must be a finite 1-D sequence")
@@ -171,6 +171,8 @@ def subgroup_mean_range_and_standard_deviation(values, keys, times) -> SubgroupS
     groups = list(pd.Series(range(len(x))).groupby(k, sort=False).groups.values())
     if not groups:
         raise InsufficientData(0, 1)
+    if max(len(idx) for idx in groups) < 2:          # a single reading is not a subgroup: nothing here has a range or an s
+        raise InsufficientData(1, 2, "No subgroup holds 2 or more readings, so there are no subgroup statistics; use the individuals chart")
     points = []
     for j, idx in enumerate(groups, start=1):
         g = x[np.asarray(idx)]

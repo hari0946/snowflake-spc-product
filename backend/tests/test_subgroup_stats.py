@@ -39,10 +39,11 @@ def test_sample_b_each_subgroup():
 
 
 def test_boundary_single_reading_subgroup():
-    r = run([7.0], ["a"])
-    p = r.points[0]
-    assert (p.n, p.xbar, p.r, p.s, p.median) == (1, 7.0, None, None, 7.0)
-    assert r.has_unequal_n is False
+    # a single reading is not a subgroup (eval SUB-05); a one-reading subgroup BESIDE real ones is still returned (below)
+    with pytest.raises(InsufficientData):
+        run([7.0], ["a"])
+    with pytest.raises(InsufficientData):
+        run([7.0, 8.0], ["a", "b"])
 
 
 # ---- the method ----
@@ -75,7 +76,6 @@ def test_unequal_sizes_set_the_flag_and_a_size_one_subgroup_counts():
     assert [p.n for p in r.points] == [3, 2, 1] and r.has_unequal_n is True
     assert r.points[2].r is None and r.points[2].s is None and r.points[2].xbar == 6.0
     assert run([1, 2, 3, 4], ["a", "a", "b", "b"]).has_unequal_n is False
-    assert run([1], ["a"]).has_unequal_n is False
 
 
 def test_t_is_the_time_of_the_last_reading_and_ids_follow_first_appearance():

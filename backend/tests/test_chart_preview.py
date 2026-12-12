@@ -1,5 +1,8 @@
 """GET /api/v1/charts/preview/series: a chart of the real readings from settings that exist only during the request. It must save nothing, answer what the
 saved chart with the same settings answers, and keep the saved-chart rules. Real repo SQL on in-memory SQLite: this does not verify Snowflake."""
+import math
+import statistics
+
 import pytest
 
 from tests.test_stability_read_only import FROM, T0, TO, plant      # noqa: F401  (plant is a fixture)
@@ -129,3 +132,103 @@ def test_a_phase_ii_preview_fixes_the_limits_from_the_baseline_and_judges_the_re
     assert client.get(PREVIEW, params={**params, "baseline_to": "2026-01-01T00:05:00Z"}).status_code == 409              # too few readings: a real freeze refuses it too
     assert client.get(PREVIEW, params={**params, "baseline_to": "2026-01-01T05:00:00Z"}).status_code == 400              # the baseline must end inside the window
     assert client.get("/api/v1/charts/-1/series", params={"from": FROM, "to": TO}).status_code == 404                  # nothing of the temporary chart is left
+
+
+def test_a_phase_ii_preview_can_start_its_baseline_after_the_window_starts(plant):
+    _, client, _ = plant
+    params = {**BASE, "chart_type": "I_MR", "baseline_to": "2026-01-01T00:40:00Z"}
+    whole = client.get(PREVIEW, params=params).json()["data"]["limits"][0]
+    later = client.get(PREVIEW, params={**params, "baseline_from": "2026-01-01T00:10:00Z"})
+    assert later.status_code == 200, later.text
+    new = later.json()["data"]["limits"][0]
+    assert (new["cl"], new["ucl"]) != (whole["cl"], whole["ucl"])                                         # other readings make the limits
+    for bad in ("2025-12-31T00:00:00Z", "2026-01-01T00:40:00Z"):                                          # before the window; not before the baseline end
+        assert client.get(PREVIEW, params={**params, "baseline_from": bad}).status_code == 400
+    assert client.get(PREVIEW, params={**BASE, "chart_type": "I_MR", "baseline_from": "2026-01-01T00:10:00Z"}).status_code == 400
+
+
+def _make_the_readings_drift(db):
+    ids = [r[0] for r in db.conn.execute("SELECT MEASUREMENT_ID FROM V_MEASUREMENT WHERE PARAM_ID=2000 ORDER BY MEASURED_AT, MEASUREMENT_ID").fetchall()]
+    for i, mid in enumerate(ids):                                   # a slow wave with a little scatter
+        db.conn.execute("UPDATE V_MEASUREMENT SET VALUE=? WHERE MEASUREMENT_ID=?", (10 + 2 * math.sin(i / 8) + 0.05 * (i % 3), mid))
+
+
+@pytest.mark.parametrize("chart_type,extra", [("I_MR", {}), ("XBAR_R", {"subgroup_mode": "size", "subgroup_size": 5}),
+                                              ("MIDRANGE", {"subgroup_mode": "size", "subgroup_size": 5}), ("XBAR_S", {"subgroup_mode": "size", "subgroup_size": 5})])
+def test_widen_drift_draws_the_limits_from_the_spread_of_the_plotted_points_and_saves_nothing(plant, chart_type, extra):
+    db, client, _ = plant
+    _make_the_readings_drift(db)
+    params = {**BASE, "chart_type": chart_type, **extra}
+    before = db.snapshot()
+    plain = client.get(PREVIEW, params=params).json()["data"]
+    wide = client.get(PREVIEW, params={**params, "widen_drift": True}).json()["data"]
+    values = [p["value"] for p in wide["points"]]
+    cl, s = statistics.fmean(values), statistics.stdev(values)
+    for p in wide["points"]:
+        assert (p["cl"], p["ucl"], p["lcl"]) == pytest.approx((cl, cl + 3 * s, cl - 3 * s))
+    assert "WIDE_LIMITS_FOR_DRIFT" in wide["warnings"] and "WIDE_LIMITS_FOR_DRIFT" not in plain["warnings"]
+    assert wide["points"][0]["ucl"] > plain["points"][0]["ucl"]
+    assert wide["out_of_control_subgroup_ids"] == plain["out_of_control_subgroup_ids"]          # the range / S check keeps the chart's own limits
+    assert db.snapshot() == before
+
+
+def test_widen_drift_leaves_readings_that_do_not_drift_alone(plant):
+    _, client, _ = plant
+    params = {**BASE, "chart_type": "I_MR"}                          # parameter 2000 as loaded: quiet readings
+    plain = client.get(PREVIEW, params=params).json()["data"]
+    wide = client.get(PREVIEW, params={**params, "widen_drift": True}).json()["data"]
+    assert wide["limits"] == plain["limits"] and wide["warnings"] == plain["warnings"]
+
+
+@pytest.mark.parametrize("chart_type,extra,field", [("EWMA", {"lambda": 0.2, "ewma_l": 3}, "z"), ("EWMA_PRED", {"lambda": 0.2}, "error"),
+                                                    ("MAMR", {"subgroup_mode": "size", "subgroup_size": 5}, "value"), ("TREND", {}, "value"),
+                                                    ("I_MR", {"panel": "spread"}, "value")])
+def test_widen_drift_covers_the_smoothed_forecast_trend_and_spread_lines(plant, chart_type, extra, field):
+    db, client, _ = plant
+    _make_the_readings_drift(db)
+    before = db.snapshot()
+    r = client.get(PREVIEW, params={**BASE, "chart_type": chart_type, **extra, "widen_drift": True})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert "WIDE_LIMITS_FOR_DRIFT" in data["warnings"]
+    pts = [p for p in data["points"] if p.get(field) is not None and p["ucl"] is not None]
+    assert pts and sum(p[field] > p["ucl"] or p[field] < p["lcl"] for p in pts) <= 0.05 * len(pts)
+    assert db.snapshot() == before
+
+
+def test_widen_drift_leaves_the_cusum_alone(plant):
+    db, client, _ = plant
+    _make_the_readings_drift(db)
+    params = {**BASE, "chart_type": "CUSUM", "cusum_k": 0.5, "cusum_h": 5}
+    assert client.get(PREVIEW, params={**params, "widen_drift": True}).json()["data"] == client.get(PREVIEW, params=params).json()["data"]
+
+
+def test_a_saved_chart_is_widened_only_without_fixed_limits_and_saves_nothing(plant):
+    db, client, _ = plant
+    _make_the_readings_drift(db)
+    db.insert("CTRL_CHART_CONFIG", CHART_ID=61, PARAM_ID=2000, CHART_TYPE="I_MR", SUBGROUP_MODE="column", SUBGROUP_SIZE=None, RULE_SET="WE",
+              IS_ACTIVE=True, IS_CRITICAL=False, MACHINE_ID="M1", PRODUCT_ID="P1")
+    q = {"from": FROM, "to": TO}
+    before = db.snapshot()
+    for panel in ("main", "spread"):
+        plain = client.get("/api/v1/charts/61/series", params={**q, "panel": panel}).json()["data"]
+        wide = client.get("/api/v1/charts/61/series", params={**q, "panel": panel, "widen_drift": True}).json()["data"]
+        assert "WIDE_LIMITS_FOR_DRIFT" in wide["warnings"] and wide["limits"][0]["ucl"] >= plain["limits"][0]["ucl"]          # never narrower than the standard line
+    assert db.snapshot() == before
+    db.insert("CTRL_LIMITS", LIMIT_ID=7001, CHART_ID=61, CL=10.0, UCL=10.5, LCL=9.5, SIGMA=0.1667, SIGMA_METHOD="mr", N_POINTS=60,
+              VALID_FROM=T0, VALID_TO=None, LOCKED_BY="qe", LOCKED_AT=T0)
+    fixed = client.get("/api/v1/charts/61/series", params={**q, "widen_drift": True}).json()["data"]
+    assert fixed == client.get("/api/v1/charts/61/series", params=q).json()["data"]          # fixed limits are never changed
+
+
+def test_widen_drift_on_gauge_stability_marks_only_points_beyond_the_wide_lines(plant):
+    db, client, _ = plant
+    _make_the_readings_drift(db)
+    q = {"from": FROM, "to": TO, "machine_id": "M1", "product_id": "P1"}
+    before = db.snapshot()
+    plain = client.get("/api/v1/parameters/2000/gauge-stability", params=q).json()["data"]
+    wide = client.get("/api/v1/parameters/2000/gauge-stability", params={**q, "widen_drift": True}).json()["data"]
+    assert wide["wide"] and not plain["wide"] and wide["limits"]["ucl"] > plain["limits"]["ucl"]
+    assert wide["bias_estimate"] is None and wide["can_freeze"] is False
+    assert all(bool(p["signals"]) == (p["value"] > wide["limits"]["ucl"] or p["value"] < wide["limits"]["lcl"]) for p in wide["points"])
+    assert db.snapshot() == before

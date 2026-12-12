@@ -186,7 +186,8 @@ def anderson_darling_test(values) -> dict:
     adj = 1 + 0.75 / n + 2.25 / n ** 2
     a = a2 * adj
     if a >= 0.6:
-        p = math.exp(1.2937 - 5.709 * a + 0.0186 * a ** 2)
+        b = min(a, 5.709 / (2 * 0.0186))                    # past this turning point (about 153) the fit rises again and overflows; p is about 0 there
+        p = math.exp(1.2937 - 5.709 * b + 0.0186 * b ** 2)
     elif a >= 0.34:
         p = math.exp(0.9177 - 4.279 * a - 1.38 * a ** 2)
     elif a >= 0.2:

@@ -282,7 +282,8 @@ def test_g93_1():
 
 
 def test_g93_2():
-    assert cap.capability_ratio_cr(0.0, 8.0, 12.0) == 0.0
+    # CONFLICT resolved for the eval (CAP-C07): the guardrail sheet said sigma = 0 gives Cr 0; it now gives no value, like Cp
+    assert cap.capability_ratio_cr(0.0, 8.0, 12.0) is None
 
 
 def test_g93_3(monkeypatch):

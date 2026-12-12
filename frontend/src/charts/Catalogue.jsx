@@ -7,7 +7,7 @@ import { dot } from '../lib/format.js';
 import { CHART_GROUPS } from '../components/menu.js';
 import CATALOGUE from './catalogue.json';
 import { DESIGN_NAMES, SOURCES, STARTING_DESIGN, STARTING_PLAN, requestFor } from './catalogue.js';
-import { SECOND_PANELS, toItem } from './fromSeries.js';
+import { SECOND_PANELS, toItem, WIDE_NOTE } from './fromSeries.js';
 import { multivariatePanels } from './multivariate.js';
 import WatchChart from '../watch/WatchChart.jsx';
 import { readInputs } from '../stats/inputsFile.js';
@@ -20,7 +20,7 @@ const CONTROL = 'mt-1 min-h-[40px] w-full min-w-0 rounded-[10px] border border-l
 const RULE_SETS = [['WE', 'Western Electric'], ['NELSON', 'Nelson'], ['AIAG', 'AIAG'], ['WESTGARD', 'Westgard']];
 const COUNTS_NOTE = 'Counts carry no machine or product: this chart uses the parameter’s own inspection records in the time range, whatever product is chosen above.';
 const PREVIEW_NOTE = 'PREVIEW of your readings, not a saved chart. Nothing is saved.';
-const PHASE2_NOTE = 'The limits were fixed from the readings up to the baseline end you chose, in memory only (a real freeze would refuse the same baselines). The readings after it are judged against them.';
+const PHASE2_NOTE = 'The limits were fixed from the readings of the baseline period you chose, in memory only (a real freeze would refuse the same baselines). The readings after it are judged against them.';
 const FIR_NOTE = 'Fast initial response: the totals start at half of H (the backend’s own head start, 0.5).';
 const NEEDS_COUNTS = 'This chart is drawn from inspection counts or event records, not from readings.';
 const withNeed = (counts, why) => (counts ? `${NEEDS_COUNTS} ${why}` : why);
@@ -45,6 +45,20 @@ function sheetPlan(sheet, parameters) {
 }
 const othersOf = (parameters, parameter) => parameters.filter((p) => p.param_id !== parameter.param_id && p.machine_id === parameter.machine_id).map((p) => p.param_id);
 
+/** What “Also use” starts with: with several other measurements, only the next one in the list (all of them at once cannot be calculated). */
+function startOthers(parameters, parameter) {
+  const others = othersOf(parameters, parameter);
+  const at = parameters.indexOf(parameter);
+  const next = [...parameters.slice(at + 1), ...parameters.slice(0, at)].find((p) => others.includes(p.param_id));
+  return next ? [next.param_id] : [];
+}
+
+/** A longer stream starts with its latest part only (the developer’s choice, said on the page): the browser cannot draw every chart of a very long one. */
+const START_READINGS = 2000;
+const startFrom = (s) => (s.n_readings > START_READINGS
+  ? new Date(Date.parse(s.last_at) - ((Date.parse(s.last_at) - Date.parse(s.first_at)) * (START_READINGS - 1)) / (s.n_readings - 1)).toISOString()
+  : s.first_at);
+
 /** Where a baseline of 40 % of the time range would end: only a starting value of the box, which the person changes. */
 const baselineFor = (first, last) => toInput(new Date(Date.parse(first) + 0.4 * (Date.parse(last) - Date.parse(first))).toISOString());
 
@@ -52,8 +66,8 @@ function defaultsFor(parameter, productId) {
   const streams = streamsOf(parameter);
   const stream = streams.find((s) => s.product_id === productId) ?? streams[0];
   return stream
-    ? { paramId: parameter.param_id, productId: stream.product_id, start: toInput(stream.first_at), end: toInput(stream.last_at, { roundUp: true }), baselineTo: baselineFor(stream.first_at, stream.last_at) }
-    : { paramId: parameter.param_id, productId: '', start: '', end: '', baselineTo: '' };
+    ? { paramId: parameter.param_id, productId: stream.product_id, start: toInput(startFrom(stream)), end: toInput(stream.last_at, { roundUp: true }), baselineFrom: '', baselineTo: baselineFor(startFrom(stream), stream.last_at) }
+    : { paramId: parameter.param_id, productId: '', start: '', end: '', baselineFrom: '', baselineTo: '' };
 }
 
 /** One entry: its requests (shared between entries through `get`) turned into a drawing, or the reason there is none. */
@@ -71,7 +85,7 @@ async function drawEntry(entry, selection, get) {
   if (source.oc) {
     const shaped = shapePanel('ocCurve', answer);
     return shaped
-      ? { entry, item: { ...entry, panels: [shaped.panel], note: shaped.note } }
+      ? { entry, item: { ...entry, ...(shaped.panel.suffix ? { name: `${entry.name}${shaped.panel.suffix}` } : {}), panels: [shaped.panel], note: shaped.note } }
       : { entry, why: 'The backend returned no curve for these plan numbers.' };
   }
   if (source.multi) {
@@ -83,7 +97,7 @@ async function drawEntry(entry, selection, get) {
   if (source.shape) {
     const shaped = shapePanel(source.shape, answer);
     return shaped
-      ? { entry, item: { ...entry, panels: [shaped.panel], note: shaped.note } }
+      ? { entry, item: { ...entry, ...(shaped.panel.suffix ? { name: `${entry.name}${shaped.panel.suffix}` } : {}), panels: [shaped.panel], note: shaped.note } }
       : { entry, why: 'The backend returned nothing that can be drawn for these readings.' };
   }
   const { type, panels: part, counts } = source.preview;
@@ -107,9 +121,10 @@ async function drawEntry(entry, selection, get) {
   if (!built) return { entry, why: withNeed(counts, 'The backend returned no points that can be drawn for this time range.') };
   const drawn = part === 'second' ? built.panels.slice(1) : built.panels;
   if (!drawn.length) return { entry, why: problems[0] ?? 'The backend returned no points for this panel.' };
+  const wide = answer.warnings?.includes('WIDE_LIMITS_FOR_DRIFT');
   return {
     entry,
-    item: { ...entry, panels: drawn, limits: built.limits, note: [PREVIEW_NOTE, counts ? COUNTS_NOTE : null, source.preview.phase2 ? PHASE2_NOTE : null, source.preview.query?.fir_fraction ? FIR_NOTE : null, built.note].filter(Boolean).join(' ') },
+    item: { ...entry, ...(wide ? { name: `${entry.name} · wide limits (drifting data)` } : {}), panels: drawn, limits: built.limits, note: [wide ? WIDE_NOTE : null, PREVIEW_NOTE, counts ? COUNTS_NOTE : null, source.preview.phase2 ? PHASE2_NOTE : null, source.preview.query?.fir_fraction ? FIR_NOTE : null, built.note].filter(Boolean).join(' ') },
   };
 }
 
@@ -138,12 +153,12 @@ export default function Catalogue({ group, search, onSearch, onTitle, onWatched,
 
   const apply = useCallback((d) => {
     const parameter = parameters.find((p) => p.param_id === d.paramId);
-    setApplied((a) => ({ ...d, machineId: parameter.machine_id, ...apiWindow(d.start, d.end), baselineTo: d.baselineTo ? new Date(inputToMs(d.baselineTo)).toISOString() : '', run: (a?.run ?? 0) + 1 }));
+    setApplied((a) => ({ ...d, machineId: parameter.machine_id, ...apiWindow(d.start, d.end), baselineFrom: d.baselineFrom ? new Date(inputToMs(d.baselineFrom)).toISOString() : '', baselineTo: d.baselineTo ? new Date(inputToMs(d.baselineTo)).toISOString() : '', run: (a?.run ?? 0) + 1 }));
   }, [parameters]);
 
   useEffect(() => {
     if (!parameters.length) return;
-    const first = { ...defaultsFor(parameters[0]), size: 5, ruleSet: 'WE', design: { ...STARTING_DESIGN }, others: othersOf(parameters, parameters[0]),
+    const first = { ...defaultsFor(parameters[0]), size: 5, ruleSet: 'WE', widen: true, design: { ...STARTING_DESIGN }, others: startOthers(parameters, parameters[0]),
       plan: sheetPlan(rememberedFile(), parameters) ?? { ...STARTING_PLAN } };
     setDraft(first);
     apply(first);
@@ -223,7 +238,7 @@ export default function Catalogue({ group, search, onSearch, onTitle, onWatched,
           <form onSubmit={submit} noValidate aria-label="Readings to chart" className="chart-box rounded-[18px_8px] border border-line bg-card px-[18px] py-3.5">
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(170px,100%),1fr))] items-end gap-3">
               <label className="text-xs font-bold">Parameter
-                <select className={CONTROL} value={draft.paramId} onChange={(e) => { const p = parameters.find((x) => x.param_id === Number(e.target.value)); choose({ ...defaultsFor(p), others: othersOf(parameters, p) }); }}>
+                <select className={CONTROL} value={draft.paramId} onChange={(e) => { const p = parameters.find((x) => x.param_id === Number(e.target.value)); choose({ ...defaultsFor(p), others: startOthers(parameters, p) }); }}>
                   {parameters.map((p) => <option key={p.param_id} value={p.param_id}>{dot(`${p.tag ?? 'Parameter'} (ID ${p.param_id})`, p.machine_id ? `machine ${p.machine_id}` : null)}</option>)}
                 </select>
               </label>
@@ -268,6 +283,9 @@ export default function Catalogue({ group, search, onSearch, onTitle, onWatched,
                   </div>
                 </fieldset>
               )}
+              <label className="text-xs font-bold">Baseline starts (UTC)
+                <input type="datetime-local" step="1" className={CONTROL} value={draft.baselineFrom || draft.start} onChange={(e) => change({ baselineFrom: e.target.value })} />
+              </label>
               <label className="text-xs font-bold">Baseline ends (UTC)
                 <input type="datetime-local" step="1" className={CONTROL} value={draft.baselineTo} onChange={(e) => change({ baselineTo: e.target.value })} />
               </label>
@@ -277,13 +295,19 @@ export default function Catalogue({ group, search, onSearch, onTitle, onWatched,
                     onChange={(e) => change({ plan: { ...draft.plan, [field]: e.target.value } })} />
                 </label>
               ))}
+              <label className="flex items-center gap-1.5 self-center text-xs font-bold">
+                <input type="checkbox" className="size-4 accent-[#2c2e2d]" checked={draft.widen} onChange={(e) => choose({ widen: e.target.checked })} />
+                Wide limits when readings drift
+              </label>
               <button type="submit" className="min-h-[40px] justify-self-start rounded-full border border-solid bg-solid px-5 text-[13px] text-white">Draw from readings</button>
             </div>
             {formError && <p role="alert" className="m-0 mt-2 text-[13px] font-semibold text-bad">{formError}</p>}
             <p className="m-0 mt-2 text-[12px] leading-snug text-mut">
               Every drawing uses your stored readings. These are previews with trial limits: they save nothing, and a point with no signal is not shown to be stable.
               The four EWMA and CUSUM boxes start with common textbook values (λ 0.2, L 3, k 0.5, h 5) that the developer chose, not the backend: change them to your own.
-              The sampling plan boxes start with a common textbook example (n 50, c 1), or with the plan in the card values sheet; the baseline box starts at 40 % of the time range.
+              The sampling plan boxes start with a common textbook example (n 50, c 1), or with the plan in the card values sheet; the baseline starts at your Start date and ends at 40 % of the time range until you change it.
+              With more than {START_READINGS} readings, the dates start at about the latest {START_READINGS}: widen them if you need, but very long ranges can stop the browser.
+              Under “Also use” only one other measurement is ticked to start: tick the ones that belong together.
               {limits ? ` The specification limits of the card values sheet are used for “Modified limits” and pre-control.` : ''}
             </p>
           </form>

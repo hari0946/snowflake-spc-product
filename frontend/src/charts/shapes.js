@@ -110,9 +110,10 @@ function gaugeStability(d) {
   return {
     t: '', y: d.points.map((p) => p.value), at, stamps, state, warn: [], red: state.flatMap(([, bad], i) => (bad ? [i] : [])),
     lines: [{ n: 'UCL', k: 'lim', v: same(d.limits.ucl) }, { n: 'CL', k: 'cl', v: same(d.limits.cl) }, { n: 'LCL', k: 'lim', v: same(d.limits.lcl) }],
-    tileList: [['Status', words(d.status), d.status !== 'stable'], ['Reference value', given(d.reference) ? num(d.reference) : '—', false],
+    tileList: [['Status', d.wide ? 'Not judged' : words(d.status), !d.wide && d.status !== 'stable'], ['Reference value', given(d.reference) ? num(d.reference) : '—', false],
       ['Bias estimate', given(d.bias_estimate) ? num(d.bias_estimate) : '—', false], ['Drift test p-value', given(d.drift?.mann_kendall_p) ? num(d.drift.mann_kendall_p) : '—', false]],
-    verdict: `The readings are treated as repeated readings of one master part. ${d.limits.is_trial ? 'Fewer than 20 readings: the limits are trial limits. ' : ''}${
+    ...(d.wide ? { suffix: ' · wide limits (drifting data)' } : {}),
+    verdict: d.wide ? 'WIDE LIMITS: the centre line ± 3 standard deviations of all these readings. This is NOT a gauge check: a gauge check needs repeated readings of one reference sample. No bias is shown.' : `The readings are treated as repeated readings of one master part. ${d.limits.is_trial ? 'Fewer than 20 readings: the limits are trial limits. ' : ''}${
       given(d.reference) ? 'The reference value is the target of the measurement.' : 'The measurement has no target, so no bias is shown.'}`,
   };
 }

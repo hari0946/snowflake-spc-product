@@ -334,3 +334,29 @@ class SamplingFrequencyOut(BaseModel):
     table: list[IntervalRowOut]
     by_shift: list[ShiftRowOut]
     warnings: list[str]
+
+
+class HistoryMeasurementOut(BaseModel):
+    param_id: int
+    tag: str
+    product_id: str | None
+    health: Literal["healthy", "unhealthy"]
+    reason: str
+    outside: int
+    cl: float | None
+    ucl: float | None
+    lcl: float | None
+    n_baseline: int
+    n_new: int
+
+
+class HistoryHealthOut(BaseModel):
+    """Health from stored history: the new period compared with the base period. Not the live check."""
+    line_id: str
+    health: Literal["healthy", "unhealthy", "not_checked"]     # not_checked: the machine has no readings at all
+    latest_reading_at: UtcDatetime | None
+    base_from: UtcDatetime | None
+    base_to: UtcDatetime | None
+    new_from: UtcDatetime | None
+    new_to: UtcDatetime | None
+    measurements: list[HistoryMeasurementOut]

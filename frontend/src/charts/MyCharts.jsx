@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { request } from '../lib/api.js';
 import { apiWindow, toInput, validateWindow } from '../lib/time.js';
 import { dot } from '../lib/format.js';
-import { SECOND_PANELS, toItem } from './fromSeries.js';
+import { SECOND_PANELS, toItem, WIDE_NOTE } from './fromSeries.js';
 import Viewer from './Viewer.jsx';
 
 const CONCURRENCY = 3;
@@ -58,11 +58,15 @@ async function drawOne(chart, window, signal) {
     }
   }
   const item = toItem(chart, series, seconds, problems);
+  if (item && series.warnings?.includes('WIDE_LIMITS_FOR_DRIFT')) {
+    item.name = `${item.name} · wide limits (drifting data)`;
+    item.note = `${WIDE_NOTE} ${item.note}`;
+  }
   return item ? { chart, item } : { chart, problem: 'The backend returned no points that can be drawn for this time range.' };
 }
 
 /** The saved (watched) charts of the measurement chosen in the form above. It has no form of its own: the parameter and the time range come from the page's one form. */
-export default function MyCharts({ paramId, from, to, onTitle, reloadKey }) {
+export default function MyCharts({ paramId, from, to, widen, onTitle, reloadKey }) {
   const [list, setList] = useState({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [drawn, setDrawn] = useState({ key: null, results: {} });
@@ -79,7 +83,7 @@ export default function MyCharts({ paramId, from, to, onTitle, reloadKey }) {
   }, [attempt, reloadKey]);
 
   const parameter = useMemo(() => (list.status === 'ok' ? byParameter(list.charts).find((p) => p.id === paramId) : undefined), [list, paramId]);
-  const key = parameter && from && to ? JSON.stringify({ paramId, from, to, ids: parameter.charts.map((c) => c.chart_id) }) : null;
+  const key = parameter && from && to ? JSON.stringify({ paramId, from, to, widen, ids: parameter.charts.map((c) => c.chart_id) }) : null;
 
   useEffect(() => {
     if (!key) return undefined;
@@ -90,7 +94,7 @@ export default function MyCharts({ paramId, from, to, onTitle, reloadKey }) {
       while (queue.length && !ctrl.signal.aborted) {
         const chart = queue.shift();
         try {
-          const result = await drawOne(chart, { from, to }, ctrl.signal);
+          const result = await drawOne(chart, { from, to, ...(widen ? { widen_drift: true } : {}) }, ctrl.signal);
           if (!ctrl.signal.aborted) setDrawn((d) => (d.key === key ? { key, results: { ...d.results, [chart.chart_id]: result } } : d));
         } catch (error) {
           if (error.name !== 'AbortError') setDrawn((d) => (d.key === key ? { key, results: { ...d.results, [chart.chart_id]: { chart, problem: 'This chart could not be read.' } } } : d));

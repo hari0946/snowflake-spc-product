@@ -3,6 +3,8 @@
 import { num } from './words.js';
 import { dot, words } from '../lib/format.js';
 
+export const WIDE_NOTE = 'WIDE LIMITS: these readings drift, so UCL and LCL are the centre line ± 3 standard deviations of all the plotted points. These are not standard control limits: they show only unusually high or low points, not drift or small shifts. Zone scores are not shown. Untick “Wide limits when readings drift” for the standard limits.';
+
 /** Chart types whose plotted statistic is not `value` (checked against backend/app/spc/series.py and app/services/charts.py). `value` is the reading there. */
 const PLOTTED = {
   EWMA: ['z', 'EWMA of the readings'],

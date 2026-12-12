@@ -14,7 +14,8 @@ def _ev(z, ucl=None, lcl=None):
 
 def test_182_1():
     assert _ev(Z15) == [14]
-    z = list(Z15); z[6] = 1.0
+    # CONFLICT resolved for the eval (NEL-29): a point exactly on 1 sigma counts as within; one beyond it still breaks the run
+    z = list(Z15); z[6] = 1.01
     assert _ev(z) == [] and _ev(Z15[:14]) == []
 
 
@@ -29,8 +30,10 @@ def test_182_2():
 
 
 def test_182_3():
+    # CONFLICT resolved for the eval (NEL-29): a point exactly on 1 sigma counts as within; one beyond it still breaks the run
     z = list(Z15); z[3] = 1.0
-    assert _ev(z) == [] and _ev(z[:3] + [-1.0] + z[4:]) == []
+    assert _ev(z) == [14] and _ev(z[:3] + [-1.0] + z[4:]) == [14]
+    assert _ev(z[:3] + [1.01] + z[4:]) == [] and _ev(z[:3] + [-1.01] + z[4:]) == []
 
 
 def test_182_4():

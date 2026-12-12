@@ -404,3 +404,12 @@ def test_g120_6():
     assert set(dc.CANDIDATES) == allowed                                                          # a fixed allow-list
     src = inspect.getsource(dc.aic_and_bic)
     assert src.count("getattr(stats") == 1 and "CANDIDATES.items()" in src                        # scipy names come from the allow-list only
+
+
+def test_anderson_darling_large_far_from_normal_sample_does_not_overflow():
+    # found 2026-12-07 on 68833 plant readings: a very large adjusted statistic made the p-value fit overflow (500 on every capability result)
+    from app.spc.capability import anderson_darling_p
+    x = np.concatenate([np.zeros(10000), np.ones(10000)])
+    r = dc.anderson_darling_test(x)
+    assert r["statistic_adjusted"] > 500 and 0 <= r["p_value"] < 1e-100 and r["reject"]
+    assert 0 <= anderson_darling_p(x) < 1e-100

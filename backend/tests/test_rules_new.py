@@ -31,8 +31,8 @@ def test_111_rule_2():
     assert run("R2_2OF3_2S", [2.3, 2.6, 0.4]) == [(1, "UPPER")]
     assert run("R2_2OF3_2S", [2.0, 2.0, 2.0]) == []
     assert run("R2_2OF3_2S", [-2.5, 0.0, -2.2]) == [(2, "LOWER")]
-    assert run("R2_2OF3_2S", [2.5, 2.5]) == []                                  # fewer points than the window in the limit period: not evaluable (guardrail 176.2)
-    assert run("R2_2OF3_2S", [2.5, 2.5, 0.0]) == [(1, "UPPER")]                 # with the window available, a start window holds the points so far
+    assert run("R2_2OF3_2S", [2.5, 2.5]) == [(1, "UPPER")]                      # a start window holds the points so far (eval NEL-20, replaces guardrail 176.2)
+    assert run("R2_2OF3_2S", [2.5, 2.5, 0.0]) == [(1, "UPPER")]
 
 
 def test_112_rule_3():
@@ -76,7 +76,9 @@ def test_115_116_trends():
 def test_117_118_zones():
     st = [0.2, -0.5, 0.9, -0.3, 0.1, 0.4, -0.8, 0.6, -0.2, 0.3, 0.0, -0.6, 0.7, -0.1, 0.5]
     assert run("R8_STRATIFICATION_15", st) == [(14, None)]
-    assert run("R8_STRATIFICATION_15", st[:7] + [1.0] + st[8:]) == []
+    # CONFLICT resolved for the eval (NEL-29): a point exactly on 1 sigma counts as within; one beyond it still breaks the run
+    assert run("R8_STRATIFICATION_15", st[:7] + [1.0] + st[8:]) == [(14, None)]
+    assert run("R8_STRATIFICATION_15", st[:7] + [1.01] + st[8:]) == []
     assert run("R8_STRATIFICATION_15", st[:14]) == []
     mix = [1.4, -1.6, 1.2, -1.3, 1.5, -1.1, 1.7, -1.4]
     assert run("R9_MIXTURE_8", mix) == [(7, None)]

@@ -59,7 +59,7 @@ def test_22_to_29_indices():
     assert_close(cap.cpmk(15, SO, 13, 8, 19), 0.4894) and cap.cpmk(15, SO, None, 8, 19) is None
     assert cap.cpmk(20, SO, 13, 8, 19) < 0
     assert_close(cap.capability_ratio_cr(SW, 8, 19), 0.9380)
-    assert_close(cap.capability_ratio_cr(1.375, 8, 19), 0.75) and cap.capability_ratio_cr(0.0, 8, 19) == 0.0 and cap.capability_ratio_cr(1, None, 19) is None
+    assert_close(cap.capability_ratio_cr(1.375, 8, 19), 0.75) and cap.capability_ratio_cr(0.0, 8, 19) is None and cap.capability_ratio_cr(1, None, 19) is None
     assert cap.centring_index_k(13.5, 8, 19)["k"] == 0
     for x, kexp in ((15, 0.2727), (20, 1.1818)):
         k = cap.centring_index_k(x, 8, 19)

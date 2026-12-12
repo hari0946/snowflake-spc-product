@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field, create_model
 
 _F = ("sigma_within sigma_overall lsl usl target mean cpu cpl cp cpk cp_lower cp_upper cp_df cpk_lower cpk_upper pp ppu ppl ppk pp_lower pp_upper "
       "ppk_lower ppk_upper ppk_over_cpk cpm cpmk cr pr k k_signed cpk_potential_if_centred capability_lost_pct target_offset "
-      "z_usl_within z_lsl_within z_bench_within z_usl_overall z_lsl_overall z_bench_overall p_total_within p_total_overall sigma_level "
+      "z_usl_within z_lsl_within z_bench_within z_usl_overall z_lsl_overall z_bench_overall p_total_within p_total_overall sigma_level sigma_level_st "
       "z_shift_actual z_st z_lt_conventional z_lt_measured ppm_lt_conventional ppm_lt_measured "
       "yield_observed_pct yield_observed_lower_95 yield_expected_overall_pct yield_expected_within_pct df_within df_overall "
       "overall_over_within confidence lsl_t usl_t target_t").split()

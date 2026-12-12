@@ -109,8 +109,9 @@ def test_g176_1():
 
 
 def test_g176_2():
-    assert R.not_evaluable([("R2_2OF3_2S", None)], 2) == [{"rule_code": "R2_2OF3_2S", "min_points": 3, "n_points": 2, "reason_code": "TOO_FEW_POINTS"}]
-    assert R.not_evaluable([("R2_2OF3_2S", None)], 3) == [] and ev("R2_2OF3_2S", [2.5, 2.5]) == []
+    # CONFLICT resolved for the eval (NEL-20): the guardrail sheet waited for the full window of 3; 2 points beyond 2 sigma now fire
+    assert R.not_evaluable([("R2_2OF3_2S", None)], 1) == [{"rule_code": "R2_2OF3_2S", "min_points": 2, "n_points": 1, "reason_code": "TOO_FEW_POINTS"}]
+    assert R.not_evaluable([("R2_2OF3_2S", None)], 2) == [] and ev("R2_2OF3_2S", [2.5]) == [] and ev("R2_2OF3_2S", [2.5, 2.5]) == [(1, "UPPER")]
 
 
 def test_g176_3(monkeypatch):
@@ -136,7 +137,9 @@ def test_g177_1():
 
 
 def test_g177_2():
-    assert R.not_evaluable([("R3_4OF5_1S", None)], 4)[0]["min_points"] == 5 and ev("R3_4OF5_1S", [1.5] * 4) == []
+    # same conflict as 176.2: 4 points beyond 1 sigma now fire without waiting for a fifth
+    assert R.not_evaluable([("R3_4OF5_1S", None)], 3)[0]["min_points"] == 4 and ev("R3_4OF5_1S", [1.5] * 3) == []
+    assert ev("R3_4OF5_1S", [1.5] * 4) == [(3, "UPPER")]
 
 
 def test_g177_3(monkeypatch):
@@ -306,7 +309,9 @@ def test_g181_5(monkeypatch):
 
 # ================================================================ 182 Rule 8
 def test_g182_1():
-    assert ev("R8_STRATIFICATION_15", [0.2] * 7 + [1.0] + [0.2] * 7) == [] and ev("R8_STRATIFICATION_15", [0.2] * 15) == [(14, None)]
+    # CONFLICT resolved for the eval (NEL-29): a point exactly on 1 sigma counts as within; one beyond it still breaks the run
+    assert ev("R8_STRATIFICATION_15", [0.2] * 7 + [1.01] + [0.2] * 7) == [] and ev("R8_STRATIFICATION_15", [0.2] * 15) == [(14, None)]
+    assert ev("R8_STRATIFICATION_15", [0.2] * 7 + [1.0] + [0.2] * 7) == [(14, None)]
 
 
 def test_g182_2(monkeypatch):
