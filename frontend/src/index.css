@@ -1,96 +1,179 @@
+/* Load the Tailwind CSS framework. */
 @import "tailwindcss";
+/* Load the front page styles. */
 @import "./auth/auth.css";
 
 /* Theme tokens copied from the design reference. Light is the default; the other two are chosen with the theme switcher. */
+/* Define the default (light) theme colours on the whole page. */
 :root {
+  /* Tell the browser that this theme is light. */
   color-scheme: light;
+  /* Set the background, panel, line, text and muted text colours. */
   --bg: #faf6f3; --panel: #fff; --panel2: #fdeee4; --line: #e7dbd2; --fg: #2c2e2d; --mut: #66615e;
+  /* Set the red, orange, card, soft and solid colours. */
   --red: #c9302a; --orange: #f58220; --orange-ink: #9c4a06; --card: #fff; --soft: #f6f1ed; --solid: #2c2e2d;
+  /* Set the colours used inside chart drawings and the good/bad backgrounds. */
   --ink2: #2c2e2d; --grid: #d9d0ca; --centre: #8a8480; --limit: #f58220; --bar: #4a4c4b; --badbg: #fbeae9; --goodbg: #e7f2ea; --goodink: #1f5c39;
+  /* Set the side menu border and background. */
   --side-edge: #eadfd7; --side-bg: linear-gradient(180deg, #fff 0%, #fff 55%, #fcf7f3 100%);
+  /* Set the soft orange glow in the page corner. */
   --glow: radial-gradient(900px 600px at 100% 0, #ffe3d1, transparent 70%);
+  /* Set the banner gradient for wide screens. */
   --banner: linear-gradient(115deg, #2c2e2d 0 68%, #c9302a 68% 95%, #f58220 95%);
+  /* Set the banner gradient for narrow screens. */
   --banner-narrow: linear-gradient(160deg, #2c2e2d 0 82%, #c9302a 82% 96%, #f58220 96%);
+  /* Set the colour used for errors. */
   --bad: #c9302a;
 }
+/* Define the "Control room" dark theme, used when the page is marked data-ui="room". */
 html[data-ui="room"] {
+  /* Tell the browser that this theme is dark. */
   color-scheme: dark;
+  /* Set the dark background, panel, line and text colours. */
   --bg: #111416; --panel: #1a1e21; --panel2: #262b2f; --line: #333b41; --fg: #e8ecee; --mut: #a7b1b7;
+  /* Set the dark chart and good/bad colours. */
   --ink2: #e8ecee; --grid: #3b444a; --centre: #8b969d; --limit: #f58220; --bar: #8b969d; --badbg: #3a2022; --goodbg: #17342a; --goodink: #7fdcab;
+  /* Set the orange ink, card, soft, solid and side menu colours. */
   --orange-ink: #ffb066; --card: #1d2225; --soft: #252b2f; --solid: #3b454c; --side-edge: #333b41; --side-bg: #1a1e21;
+  /* Remove the glow and use a lighter red for errors. */
   --glow: none; --bad: #ff7b72;
+  /* Set the dark banner gradient for wide screens. */
   --banner: linear-gradient(115deg, #23282b 0 68%, #a82a25 68% 95%, #c96a16 95%);
+  /* Set the dark banner gradient for narrow screens. */
   --banner-narrow: linear-gradient(160deg, #23282b 0 82%, #a82a25 82% 96%, #c96a16 96%);
 }
+/* Define the "High contrast" theme, used when the page is marked data-ui="contrast". */
 html[data-ui="contrast"] {
+  /* Tell the browser that this theme is light. */
   color-scheme: light;
+  /* Set white backgrounds, black text and black lines. */
   --bg: #fff; --panel: #fff; --panel2: #fff0a8; --line: #000; --fg: #000; --mut: #111; --red: #a30000;
+  /* Set the contrast chart and good/bad colours. */
   --ink2: #000; --grid: #767676; --centre: #222; --limit: #9a4500; --bar: #222; --badbg: #ffe1e1; --goodbg: #fff; --goodink: #004d22;
+  /* Set the dark orange ink and the white card and side colours. */
   --orange-ink: #6b2f00; --card: #fff; --soft: #fff; --solid: #000; --side-edge: #000; --side-bg: #fff;
+  /* Remove the glow, set the error colour and use a plain black banner. */
   --glow: none; --bad: #a30000; --banner: #000; --banner-narrow: #000;
 }
 
+/* Tell Tailwind about the design tokens so it can build matching classes. */
 @theme inline {
+  /* Map Tailwind colour names (bg, panel, line) to the theme variables. */
   --color-bg: var(--bg); --color-panel: var(--panel); --color-panel2: var(--panel2); --color-line: var(--line);
+  /* Map the text, muted, brand and orange colours. */
   --color-fg: var(--fg); --color-mut: var(--mut); --color-brand: var(--red); --color-orange: var(--orange);
+  /* Map the orange ink, card, soft and solid colours. */
   --color-orange-ink: var(--orange-ink); --color-card: var(--card); --color-soft: var(--soft); --color-solid: var(--solid);
+  /* Map the side border and error colours. */
   --color-side-edge: var(--side-edge); --color-bad: var(--bad);
+  /* Set the display font (Sora) for headings. */
   --font-display: 'Sora', system-ui, sans-serif;
+  /* Set the body font (Manrope). */
   --font-body: 'Manrope', system-ui, sans-serif;
+  /* Set the monospace font (JetBrains Mono) for numbers. */
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  /* Define the screen width (781px) at which the wide menu layout starts. */
   --breakpoint-nav: 781px;
+  /* Define the "rise" animation used when cards appear. */
   --animate-rise: rise .55s cubic-bezier(.2, .7, .2, 1) backwards;
+  /* Define the steps of the rise animation: start lower and faint, end in place and fully visible. */
   @keyframes rise { from { transform: translateY(14px); opacity: .3 } to { transform: none; opacity: 1 } }
 }
 
+/* Start the "base" layer, which holds the basic styles of the page and its elements. */
 @layer base {
+  /* Make the page and its root fill at least the full screen height. */
   html, body, #root { min-height: 100%; }
+  /* Set the page text size and font, its colour, and the background glow and colour. */
   body { margin: 0; font: 15px/1.55 var(--font-body); color: var(--fg); background: var(--glow), var(--bg); }
+  /* Give headings the display font, slightly tight letters and balanced line breaks. */
   h1, h2, h3 { font-family: var(--font-display); letter-spacing: -.015em; text-wrap: balance; }
+  /* Show a pointer cursor and bold text on buttons. */
   button { cursor: pointer; font-weight: 700; }
+  /* Show a normal cursor on disabled buttons. */
   button:disabled { cursor: default; }
+  /* Draw a red outline around the item that has keyboard focus. */
   :is(button, input, select, a, [tabindex]):focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
+  /* Use a thicker blue focus outline in the high contrast theme. */
   html[data-ui="contrast"] :focus-visible { outline: 3px solid #0047ff; outline-offset: 2px; }
+  /* For people who asked for less motion, switch off animations and transitions. */
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 }
 
+/* Start the "components" layer, which holds the styles of the reusable parts of the screen. */
 @layer components {
   /* Chart drawings (the reference's rules): the drawings carry the light colours; the other themes recolour them. */
+  /* Make chart pictures fill the width of their card. */
   .chart-card svg { display: block; width: 100%; height: auto; }
+  /* Make scrolling chart pictures at least 640px wide so they can be scrolled on small screens. */
   .chart-scroll svg { display: block; width: 100%; min-width: 640px; height: auto; }
+  /* Make the invisible click areas on a chart clickable. */
   .chart-scroll .hit { fill: transparent; cursor: pointer; }
+  /* Outline a click area when the mouse is over it. */
   .chart-scroll .hit:hover { stroke: var(--ink2); stroke-width: 1; }
+  /* Give bad chart areas the "bad" background colour. */
   .chart-bad { background: var(--badbg); }
+  /* In the other themes, recolour the dark lines of chart pictures. */
   html[data-ui] .chart-box svg [stroke="#2c2e2d"] { stroke: var(--ink2); }
+  /* In the other themes, recolour the dark dots and rectangles of chart pictures. */
   html[data-ui] .chart-box svg :is(circle, rect)[fill="#2c2e2d"] { fill: var(--ink2); }
+  /* In the other themes, recolour the grid lines. */
   html[data-ui] .chart-box svg [stroke="#d9d0ca"] { stroke: var(--grid); }
+  /* In the other themes, recolour the centre lines. */
   html[data-ui] .chart-box svg :is([stroke="#8a8480"], [stroke="#b9afa8"]) { stroke: var(--centre); }
+  /* In the other themes, recolour the limit lines. */
   html[data-ui] .chart-box svg [stroke="#f58220"] { stroke: var(--limit); }
+  /* In the other themes, recolour the grey chart texts. */
   html[data-ui] .chart-box svg text:is([fill="#6d6764"], [fill="#4a4745"]) { fill: var(--mut); }
+  /* In the other themes, recolour the orange chart texts. */
   html[data-ui] .chart-box svg text[fill="#9c4a06"] { fill: var(--orange-ink); }
+  /* In the other themes, recolour the bars. */
   html[data-ui] .chart-box svg rect[fill="#4a4c4b"] { fill: var(--bar); }
+  /* In the other themes, recolour the soft backgrounds. */
   html[data-ui] .chart-box svg rect[fill="#f6f1ed"] { fill: var(--soft); }
+  /* In the high contrast theme, draw chart lines thicker. */
   html[data-ui="contrast"] .chart-box svg path[stroke="#2c2e2d"] { stroke-width: 2.2; }
+  /* In the control room theme, remove shadows from chart boxes. */
   html[data-ui="room"] .chart-box { box-shadow: none; }
   /* Plant health */
+  /* Give unhealthy machine cards a light red gradient background. */
   .machine-bad { background: linear-gradient(180deg, #fff4f3, var(--card) 55%); }
+  /* In the other themes, use the plain card colour instead. */
   html[data-ui] .machine-bad { background: var(--card); }
+  /* In the other themes, colour the "good" chips with the good colours. */
   html[data-ui] .chip-good { background: var(--goodbg); color: var(--goodink); }
+  /* In the control room theme, remove shadows from plant cards. */
   html[data-ui="room"] .plant-card { box-shadow: none; }
+  /* In the high contrast theme, give plant cards a thick black border and no shadow. */
   html[data-ui="contrast"] .plant-card { border: 2px solid #000; box-shadow: none; }
+  /* In the high contrast theme, give plant article cards a thick top border. */
   html[data-ui="contrast"] article.plant-card { border-top-width: 6px; }
+  /* In the other themes, recolour dark lines inside plant card pictures. */
   html[data-ui] .plant-card svg [stroke="#2c2e2d"] { stroke: var(--ink2); }
+  /* In the other themes, recolour dark dots inside plant card pictures. */
   html[data-ui] .plant-card svg circle[fill="#2c2e2d"] { fill: var(--ink2); }
+  /* In the other themes, recolour limit lines inside plant card pictures. */
   html[data-ui] .plant-card svg [stroke="#f58220"] { stroke: var(--limit); }
+  /* In the other themes, recolour grid lines inside plant card pictures. */
   html[data-ui] .plant-card svg [stroke="#d9d0ca"] { stroke: var(--grid); }
+  /* In the high contrast theme, give chart boxes a thicker border and no shadow. */
   html[data-ui="contrast"] .chart-box { border-width: 2px; box-shadow: none; }
+  /* In the high contrast theme, give chart cards a thick left border. */
   html[data-ui="contrast"] .chart-card { border-left-width: 6px; }
+  /* In the control room theme, remove shadows from the log-out dialog and upload boxes. */
   html[data-ui="room"] :is(.auth-card, .upload-box) { box-shadow: none; }
+  /* In the high contrast theme, give upload boxes a thicker border and no shadow. */
   html[data-ui="contrast"] .upload-box { border-width: 2px; box-shadow: none; }
+  /* In the high contrast theme, make the left border of upload boxes thicker. */
   html[data-ui="contrast"] .upload-box.border-l-4 { border-left-width: 6px; }
+  /* In the high contrast theme, give the log-out dialog a thick black border and no shadow. */
   html[data-ui="contrast"] .auth-card { border: 2px solid #000; box-shadow: none; }
+  /* Use the narrow-screen banner gradient on the page banner. */
   .app-banner { background: var(--banner-narrow); }
+  /* On wide screens, use the wide banner gradient. */
   @media (min-width: 781px) { .app-banner { background: var(--banner); } }
+  /* In the high contrast theme, add a thick red line under the banner and remove its shadow. */
   html[data-ui="contrast"] .app-banner { border-bottom: 8px solid #a30000; box-shadow: none; }
+  /* In the high contrast theme, give statistic cards thicker borders and no shadow. */
   html[data-ui="contrast"] .stat-card { border-width: 2px; border-left-width: 6px; box-shadow: none; }
 }

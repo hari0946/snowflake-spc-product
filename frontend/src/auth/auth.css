@@ -1,74 +1,141 @@
 /* The front page (log in, create account, logged out), after the design home-3d.html. It is dark in every theme: the theme switcher belongs to the pages behind it. */
+/* Put all the rules below into the "components" layer so Tailwind's utility classes can still override them. */
 @layer components {
+  /* Start the rules for the whole front page. */
   .front {
+    /* Tell the browser this page uses dark colours so form controls and scrollbars match. */
     color-scheme: dark;
+    /* Set the dark colour variables for background, panels, lines, text, muted text, cards and buttons. */
     --bg: #111416; --panel: #1a1e21; --line: #343c42; --fg: #e8ecee; --mut: #a7b1b7; --card: #1a1e21; --soft: #242a2e; --solid: #38444d;
+    /* Set the side edge colour, the orange ink colour and the red "bad" colour. */
     --side-edge: #2d343a; --orange-ink: #ff9a4d; --bad: #ff7b72;
+    /* Cover the whole screen, put it above other content, allow scrolling, and use the dark background and text colour. */
     position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: var(--bg); color: var(--fg);
   }
+  /* Make the front page a two-column grid: a wide picture column and a narrower log-in column. */
   .front-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(380px, .7fr); min-height: 100%; }
+  /* Style the log-in column: centre its content, add padding and an orange glow in the top right corner. */
   .front-side { display: flex; align-items: center; justify-content: center; padding: 34px 24px; background: radial-gradient(700px 440px at 100% 0, rgb(245 130 32 / .11), rgb(245 130 32 / 0) 70%), var(--bg); }
+  /* Style the log-in card: thin border, rounded corners, panel colour, padding and a soft shadow. */
   .front-card { border: 1px solid var(--side-edge); border-radius: 28px 10px; background: var(--panel); padding: 30px 32px; box-shadow: 0 40px 70px -40px rgb(0 0 0 / .8); }
 
+  /* Style the picture area: position its children inside it, hide overflow, set a minimum height and a dark gradient background. */
   .stage { position: relative; overflow: hidden; min-height: 680px; color: #e8ecee; background: radial-gradient(1100px 700px at 28% 12%, #3a3f41 0, #272a29 52%, #1b1e1d 100%); }
+  /* Make the 3D canvas fill the whole picture area. */
   .stage > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+  /* Position the flat drawing container over the whole area and centre it horizontally. */
   .stage-flat { position: absolute; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 16%; }
+  /* Make the flat drawing up to 86% wide (at most 720px). */
   .stage-flat svg { width: min(86%, 720px); height: auto; }
+  /* Draw the dark fade at the bottom of the picture so the text is readable. */
   .stage-scrim { position: absolute; right: 0; bottom: 0; left: 0; height: 56%; pointer-events: none; background: linear-gradient(0deg, rgb(24 27 26 / .97) 0, rgb(24 27 26 / .86) 42%, rgb(24 27 26 / 0) 100%); }
+  /* Position the top bar (brand and logo plate) at the top of the picture. */
   .stage-top { position: absolute; top: 34px; right: 44px; left: 44px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+  /* Lay out the brand logo and name in a row. */
   .stage-brand { display: flex; align-items: center; gap: 13px; }
+  /* Style the white logo tile. */
   .stage-tile { display: grid; flex: none; place-items: center; width: 48px; height: 48px; border-radius: 14px 6px; background: #fff; }
+  /* Set the size of the logo inside the tile. */
   .stage-tile svg { width: 32px; height: 32px; }
+  /* Style the big "ordyn" name. */
   .stage-brand b { display: block; font: 700 28px/1.1 var(--font-display); letter-spacing: .035em; }
+  /* Style the small tagline under the name. */
   .stage-brand small { display: block; margin-top: 3px; font: 600 11.5px/1.3 var(--font-body); letter-spacing: .06em; color: #d8d1cb; }
+  /* Style the white plate behind the BASE logo. */
   .stage-plate { flex: none; border-radius: 14px 5px; background: #fff; padding: 8px 12px; box-shadow: 0 16px 28px -16px rgb(0 0 0 / .7); }
+  /* Set the width of the BASE logo. */
   .stage-plate img { display: block; width: 150px; height: auto; }
+  /* Style the legend box: a dark see-through panel stacked in a column at the top right. */
   .stage-legend { position: absolute; top: 112px; right: 44px; display: flex; flex-direction: column; gap: 6px; border: 1px solid rgb(255 255 255 / .12); border-radius: 14px 6px; background: rgb(20 23 22 / .55); padding: 9px 13px; font-size: 12px; color: #d5cfca; backdrop-filter: blur(6px); }
+  /* Lay out each legend line with a symbol and a text. */
   .stage-legend span { display: flex; align-items: center; gap: 9px; }
+  /* Draw the white line symbol in the legend. */
   .stage-legend i { display: inline-block; flex: none; width: 18px; height: 0; border-top: 2px solid #eef2f4; }
+  /* Make the limit symbol an orange dashed line. */
   .stage-legend i.limit { border-top: 2px dashed #f58220; }
+  /* Make the shift symbol a red dot with a soft ring. */
   .stage-legend i.dot { width: 10px; height: 10px; border: 0; border-radius: 50%; background: #e0382f; box-shadow: 0 0 0 3px rgb(224 56 47 / .3); }
+  /* Style the machine labels: small, monospace, invisible until the animation shows them. */
   .stage-lane { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; font: 700 11px var(--font-mono); letter-spacing: .03em; white-space: nowrap; color: #cdd5d9; will-change: transform; }
+  /* Style the machine name next to the id in grey. */
   .stage-lane em { margin-left: 6px; font-style: normal; color: #79858c; }
+  /* Style the callout holder: it is moved by the animation and starts invisible. */
   .stage-callout { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; will-change: transform, opacity; }
+  /* Style the callout box: size, red border, dark background, padding and shadow. */
   .stage-callout div { position: relative; width: 236px; margin: -76px 0 0 20px; border: 1px solid rgb(224 56 47 / .7); border-radius: 14px 6px; background: rgb(32 36 38 / .88); padding: 10px 14px 11px; box-shadow: 0 18px 30px -16px rgb(0 0 0 / .8); backdrop-filter: blur(6px); }
+  /* Draw the short red line that connects the callout to the reading. */
   .stage-callout div::before { content: ""; position: absolute; bottom: 8px; left: -20px; width: 20px; height: 1px; background: #e0382f; transform: rotate(18deg); transform-origin: right bottom; }
+  /* When the callout flips to the left side, move the box to the left of the point. */
   .stage-callout.flip div { margin-left: -256px; }
+  /* Move the connecting line to the other side for a flipped callout. */
   .stage-callout.flip div::before { right: -20px; left: auto; transform: rotate(-18deg); transform-origin: left bottom; }
+  /* Hide the connecting line once the callout has been moved. */
   .stage-callout.moved div::before { display: none; }
+  /* Style the callout title in bold white with a red dot in front. */
   .stage-callout b { display: flex; align-items: center; gap: 8px; font: 700 13px var(--font-body); color: #fff; }
+  /* Draw the red dot in front of the callout title. */
   .stage-callout b::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: #e0382f; }
+  /* Style the callout description in small light text. */
   .stage-callout span { display: block; margin-top: 3px; font-size: 12px; line-height: 1.45; color: #d8d1cb; }
 
+  /* Position the text block at the bottom of the picture. */
   .stage-copy { position: absolute; right: 44px; bottom: 42px; left: 44px; }
+  /* Style the pill: rounded border, see-through background and small text. */
   .stage-pill { display: inline-flex; align-items: center; gap: 9px; border: 1px solid rgb(255 255 255 / .16); border-radius: 999px; background: rgb(255 255 255 / .06); padding: 6px 14px 6px 10px; font: 600 12px var(--font-body); letter-spacing: .04em; color: #e6e0db; }
+  /* Draw the orange dot with a glow at the start of the pill. */
   .stage-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #f58220; box-shadow: 0 0 0 4px rgb(245 130 32 / .25); }
+  /* Style the headline: big responsive size, tight line height and normal text wrapping. */
   .stage-copy h2 { max-width: 11.5em; margin: 14px 0 12px; font: 700 clamp(34px, 4.2vw, 56px)/1.04 var(--font-display); letter-spacing: -.01em; text-wrap: wrap; }
+  /* Colour the highlighted word with an orange-to-red gradient. */
   .stage-copy h2 em { font-style: normal; background: linear-gradient(100deg, #ffb066, #f58220 45%, #ff5a4f); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  /* Style the explanation paragraph. */
   .stage-copy p { max-width: 35em; margin: 0 0 16px; font-size: 16px; line-height: 1.65; color: #ddd7d2; }
+  /* Lay out the selling points in a wrapping row without bullets. */
   .stage-copy ul { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 0; padding: 0; list-style: none; }
+  /* Style each selling point as a row with a symbol and text. */
   .stage-copy li { display: flex; align-items: center; gap: 10px; font-size: 14.5px; color: #eee9e5; }
+  /* Draw the red tick box in front of each selling point. */
   .stage-copy li::before { content: "\2713"; display: grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: 7px; background: #c9302a; font-size: 12px; color: #fff; }
 
+  /* Start the rules for screens up to 980px wide (tablets and phones). */
   @media (max-width: 980px) {
+    /* Stack the two columns on top of each other. */
     .front-grid { grid-template-columns: minmax(0, 1fr); }
+    /* Reduce the padding of the log-in column. */
     .front-side { padding: 26px 16px 40px; }
+    /* Reduce the padding of the log-in card. */
     .front-card { padding: 24px 20px; }
+    /* Lower the minimum height of the picture area. */
     .stage { min-height: 660px; }
+    /* Bring the top bar closer to the edges. */
     .stage-top { top: 20px; right: 20px; left: 20px; }
+    /* Bring the text block closer to the edges. */
     .stage-copy { right: 20px; bottom: 26px; left: 20px; }
+    /* Make the logo plate smaller. */
     .stage-plate { padding: 6px 9px; }
+    /* Make the BASE logo narrower. */
     .stage-plate img { width: 104px; }
+    /* Make the ordyn name smaller. */
     .stage-brand b { font-size: 23px; }
+    /* Make the tagline smaller. */
     .stage-brand small { font-size: 10.5px; }
+    /* Make the logo tile smaller. */
     .stage-tile { width: 42px; height: 42px; }
+    /* Make the pill smaller. */
     .stage-pill { padding: 6px 12px 6px 9px; font-size: 11px; letter-spacing: 0; }
+    /* Hide the legend and machine labels on small screens. */
     .stage-legend, .stage-lane { display: none; }
+    /* Make the dark fade taller. */
     .stage-scrim { height: 70%; }
+    /* Limit the callout width. */
     .stage-callout { max-width: 210px; }
+    /* Make the callout box narrower. */
     .stage-callout div { width: 206px; }
+    /* Adjust the flipped callout for the narrower box. */
     .stage-callout.flip div { margin-left: -226px; }
+    /* Make the explanation text slightly smaller. */
     .stage-copy p { font-size: 15px; }
+    /* Stack the selling points in one column. */
     .stage-copy ul { flex-direction: column; gap: 9px; }
   }
 }
